@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.SettingsRepository
 import com.example.model.AgentSettings
-import com.example.model.LlmProviderType
+import com.example.model.LlmProviderPreset
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -30,7 +30,7 @@ class ExampleRobolectricTest {
         val repo = SettingsRepository(context)
         val custom = AgentSettings(
             mcpUrl = "http://127.0.0.1:9001",
-            providerType = LlmProviderType.GEMINI_HIGH_THINKING,
+            providerPreset = LlmProviderPreset.ANTHROPIC,
             llmBaseUrl = "https://openrouter.ai/api/v1",
             apiKey = "sk-test-123",
             modelName = "deepseek/deepseek-chat",

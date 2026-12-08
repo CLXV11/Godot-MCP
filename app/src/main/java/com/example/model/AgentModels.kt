@@ -1,21 +1,16 @@
 package com.example.model
 
-enum class AppLanguage(val code: String, val nativeLabel: String, val shortBadge: String) {
-    ENGLISH("en", "English", "EN"),
-    ARABIC("ar", "العربية", "ع")
-}
-
-enum class LlmProviderType(val displayName: String, val shortLabel: String) {
-    OPENAI_COMPATIBLE("OpenAI-Compatible API", "OpenAI API"),
-    GEMINI_HIGH_THINKING("Gemini 4 Carbon (High Thinking)", "Gemini High")
+enum class AppLanguage(val code: String, val nativeLabel: String) {
+    ENGLISH("en", "English"),
+    ARABIC("ar", "العربية")
 }
 
 data class AgentSettings(
     val mcpUrl: String = DEFAULT_MCP_URL,
-    val providerType: LlmProviderType = LlmProviderType.OPENAI_COMPATIBLE,
-    val llmBaseUrl: String = DEFAULT_LLM_BASE_URL,
+    val providerPreset: LlmProviderPreset = LlmProviderPreset.OPENAI,
+    val llmBaseUrl: String = LlmProviderPreset.OPENAI.defaultBaseUrl,
     val apiKey: String = "",
-    val modelName: String = DEFAULT_MODEL_NAME,
+    val modelName: String = LlmProviderPreset.OPENAI.defaultModel,
     val userAgent: String = DEFAULT_USER_AGENT,
     val maxSteps: Int = DEFAULT_MAX_STEPS,
     val language: AppLanguage = AppLanguage.ENGLISH
@@ -105,7 +100,7 @@ data class TestDiagnostics(
 data class AgentConsoleUiState(
     val settings: AgentSettings = AgentSettings(),
     val mcpStatus: ServiceStatus = ServiceStatus(ConnectionState.UNKNOWN, "MCP Idle"),
-    val llmStatus: ServiceStatus = ServiceStatus(ConnectionState.UNKNOWN, "LLM Ready"),
+    val llmStatus: ServiceStatus = ServiceStatus(ConnectionState.UNKNOWN, "OpenAI"),
     val availableTools: List<McpTool> = emptyList(),
     val isFetchingTools: Boolean = false,
     val toolsError: String? = null,
@@ -114,5 +109,10 @@ data class AgentConsoleUiState(
     val currentStepIndex: Int = 0,
     val isTestingConnection: Boolean = false,
     val lastDiagnostics: TestDiagnostics? = null,
-    val useDeepThinkingBeforeRun: Boolean = false
+    val useDeepThinkingBeforeRun: Boolean = false,
+    val discoveredModels: List<DiscoveredModel> = emptyList(),
+    val isVerifyingKey: Boolean = false,
+    val keyVerificationStatus: KeyVerificationResult? = null,
+    val sessionTokenUsage: TokenUsage = TokenUsage(),
+    val latestRateLimit: RateLimitInfo? = null
 )

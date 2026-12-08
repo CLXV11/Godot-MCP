@@ -10,14 +10,20 @@ import com.example.model.AgentConsoleUiState
 import com.example.model.AgentRunStatus
 import com.example.model.AgentSettings
 import com.example.model.AgentStep
+import com.example.model.ApiProtocol
 import com.example.model.AppLanguage
 import com.example.model.ConnectionState
-import com.example.model.LlmProviderType
+import com.example.model.DiscoveredModel
+import com.example.model.LlmProviderPreset
 import com.example.model.McpTool
 import com.example.model.ServiceStatus
 import com.example.model.StepStatus
 import com.example.model.StepType
 import com.example.model.TestDiagnostics
+import com.example.model.TokenUsage
+import com.example.network.AnthropicLlmClient
+import com.example.network.AnthropicMessage
+import com.example.network.AnthropicToolResultItem
 import com.example.network.HttpClients
 import com.example.network.LlmApiException
 import com.example.network.McpBridgeException
@@ -40,29 +46,30 @@ import org.json.JSONObject
 import java.util.UUID
 
 private const val TAG = "AgentViewModel"
+private const val MAX_TOOL_OUTPUT_CHARS = 24_000
+private const val MAX_UI_RESULT_CHARS = 40_000
+private const val MAX_HISTORY_ESTIMATED_CHARS = 120_000
 
 class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
     private val settingsRepository = SettingsRepository(application.applicationContext)
     private val mcpClient = McpJsonRpcClient()
     private val openAiClient = OpenAiLlmClient()
+    private val anthropicClient = AnthropicLlmClient()
     private val geminiThinkingClient = GeminiThinkingClient()
 
     private val _uiState = MutableStateFlow(AgentConsoleUiState())
     val uiState: StateFlow<AgentConsoleUiState> = _uiState.asStateFlow()
 
     private var activeAgentJob: Job? = null
+    private var activeVerifyJob: Job? = null
 
     init {
         viewModelScope.launch {
             settingsRepository.settingsFlow.collect { loaded ->
                 _uiState.update { state ->
                     val updatedLlmStatus = if (state.llmStatus.state == ConnectionState.UNKNOWN) {
-                        val label = when (loaded.providerType) {
-                            LlmProviderType.OPENAI_COMPATIBLE -> loaded.modelName.ifBlank { "OpenAI" }
-                            LlmProviderType.GEMINI_HIGH_THINKING -> stringsFor(loaded.language).providerGeminiHigh
-                        }
-                        state.llmStatus.copy(summary = label)
+                        state.llmStatus.copy(summary = formatLlmSummary(loaded))
                     } else {
                         state.llmStatus
                     }
@@ -75,14 +82,18 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleDeepThinkingPlan(enabled: Boolean) {
-        _uiState.update { it.copy(useDeepThinkingBeforeRun = enabled) }
+    private fun formatLlmSummary(settings: AgentSettings): String {
+        val strings = stringsFor(settings.language)
+        return when (settings.providerPreset.protocol) {
+            ApiProtocol.GEMINI_HIGH_THINKING -> strings.providerGeminiHigh
+            ApiProtocol.OPENAI_COMPATIBLE,
+            ApiProtocol.ANTHROPIC_MESSAGES ->
+                settings.modelName.ifBlank { settings.providerPreset.displayName }
+        }
     }
 
-    fun toggleLanguage() {
-        val current = _uiState.value.settings.language
-        val next = if (current == AppLanguage.ENGLISH) AppLanguage.ARABIC else AppLanguage.ENGLISH
-        setLanguage(next)
+    fun toggleDeepThinkingPlan(enabled: Boolean) {
+        _uiState.update { it.copy(useDeepThinkingBeforeRun = enabled) }
     }
 
     fun setLanguage(language: AppLanguage) {
@@ -96,17 +107,17 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             settingsRepository.saveSettings(newSettings)
             _uiState.update { state ->
                 val strings = stringsFor(newSettings.language)
-                val llmLabel = when (newSettings.providerType) {
-                    LlmProviderType.OPENAI_COMPATIBLE -> newSettings.modelName.ifBlank { "OpenAI" }
-                    LlmProviderType.GEMINI_HIGH_THINKING -> strings.providerGeminiHigh
-                }
+                val providerChanged = newSettings.providerPreset != state.settings.providerPreset
+                val keyChanged = newSettings.apiKey.trim() != state.settings.apiKey.trim()
                 state.copy(
-                    llmStatus = ServiceStatus(ConnectionState.UNKNOWN, llmLabel),
+                    llmStatus = ServiceStatus(ConnectionState.UNKNOWN, formatLlmSummary(newSettings)),
                     mcpStatus = if (newSettings.mcpUrl != state.settings.mcpUrl) {
                         ServiceStatus(ConnectionState.UNKNOWN, strings.mcpIdle)
                     } else {
                         state.mcpStatus
-                    }
+                    },
+                    discoveredModels = if (providerChanged || keyChanged) emptyList() else state.discoveredModels,
+                    keyVerificationStatus = if (providerChanged || keyChanged) null else state.keyVerificationStatus
                 )
             }
         }
@@ -115,7 +126,140 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
     fun resetSettings() {
         viewModelScope.launch {
             settingsRepository.resetDefaults()
+            _uiState.update {
+                it.copy(
+                    discoveredModels = emptyList(),
+                    keyVerificationStatus = null,
+                    latestRateLimit = null
+                )
+            }
         }
+    }
+
+    fun verifyKeyAndDiscoverModels(
+        draftSettings: AgentSettings,
+        onResolvedSettings: ((AgentSettings) -> Unit)? = null
+    ) {
+        activeVerifyJob?.cancel()
+        val strings = stringsFor(draftSettings.language)
+
+        activeVerifyJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isVerifyingKey = true,
+                    keyVerificationStatus = null,
+                    llmStatus = ServiceStatus(ConnectionState.CHECKING, strings.verifyingKeyLabel)
+                )
+            }
+
+            if (draftSettings.providerPreset.protocol == ApiProtocol.GEMINI_HIGH_THINKING &&
+                draftSettings.apiKey.isBlank()
+            ) {
+                val testOutcome = runCatching { geminiThinkingClient.testConnection() }
+                testOutcome.fold(
+                    onSuccess = { msg ->
+                        settingsRepository.saveSettings(draftSettings)
+                        val modelList = listOf(
+                            DiscoveredModel(
+                                id = LlmProviderPreset.GEMINI_HIGH_THINKING.defaultModel,
+                                displayName = "Gemini 4 Carbon (High Thinking)",
+                                ownedBy = "firebase-ai-logic"
+                            )
+                        )
+                        _uiState.update {
+                            it.copy(
+                                isVerifyingKey = false,
+                                discoveredModels = modelList,
+                                llmStatus = ServiceStatus(
+                                    ConnectionState.CONNECTED,
+                                    strings.providerGeminiHigh,
+                                    msg
+                                )
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        val msg = err.localizedMessage ?: strings.statusFailed
+                        _uiState.update {
+                            it.copy(
+                                isVerifyingKey = false,
+                                discoveredModels = emptyList(),
+                                llmStatus = ServiceStatus(ConnectionState.ERROR, strings.llmError, msg)
+                            )
+                        }
+                    }
+                )
+                return@launch
+            }
+
+            val result = openAiClient.verifyKeyAndDiscoverModels(
+                apiKey = draftSettings.apiKey,
+                preferredPreset = draftSettings.providerPreset,
+                customBaseUrl = draftSettings.llmBaseUrl,
+                userAgent = draftSettings.userAgent,
+                anthropicClient = anthropicClient
+            )
+
+            if (result.isSuccess) {
+                val chosenModel = selectBestModelId(
+                    currentModel = draftSettings.modelName,
+                    preset = result.matchedPreset,
+                    discovered = result.models
+                )
+                val resolvedSettings = draftSettings.copy(
+                    providerPreset = result.matchedPreset,
+                    llmBaseUrl = result.resolvedBaseUrl.ifBlank { result.matchedPreset.defaultBaseUrl },
+                    modelName = chosenModel
+                )
+                settingsRepository.saveSettings(resolvedSettings)
+                onResolvedSettings?.invoke(resolvedSettings)
+
+                _uiState.update { state ->
+                    state.copy(
+                        isVerifyingKey = false,
+                        discoveredModels = result.models,
+                        keyVerificationStatus = result,
+                        latestRateLimit = result.rateLimit ?: state.latestRateLimit,
+                        llmStatus = ServiceStatus(
+                            state = ConnectionState.CONNECTED,
+                            summary = chosenModel.ifBlank { result.matchedPreset.displayName },
+                            detail = result.message
+                        )
+                    )
+                }
+            } else {
+                _uiState.update { state ->
+                    state.copy(
+                        isVerifyingKey = false,
+                        discoveredModels = emptyList(),
+                        keyVerificationStatus = result,
+                        llmStatus = ServiceStatus(
+                            state = ConnectionState.ERROR,
+                            summary = strings.llmError,
+                            detail = result.message
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun selectBestModelId(
+        currentModel: String,
+        preset: LlmProviderPreset,
+        discovered: List<DiscoveredModel>
+    ): String {
+        if (discovered.isEmpty()) {
+            return currentModel.trim().ifBlank { preset.defaultModel }
+        }
+        val cleanCurrent = currentModel.trim()
+        if (cleanCurrent.isNotEmpty() && discovered.any { it.id == cleanCurrent }) {
+            return cleanCurrent
+        }
+        if (discovered.any { it.id == preset.defaultModel }) {
+            return preset.defaultModel
+        }
+        return discovered.first().id
     }
 
     fun refreshTools() {
@@ -189,11 +333,32 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
             val llmDeferred = async {
                 runCatching {
-                    when (currentSettings.providerType) {
-                        LlmProviderType.OPENAI_COMPATIBLE ->
-                            openAiClient.testConnection(currentSettings)
-                        LlmProviderType.GEMINI_HIGH_THINKING ->
-                            geminiThinkingClient.testConnection()
+                    when (currentSettings.providerPreset.protocol) {
+                        ApiProtocol.OPENAI_COMPATIBLE ->
+                            openAiClient.fetchModels(
+                                baseUrl = currentSettings.llmBaseUrl,
+                                apiKey = currentSettings.apiKey,
+                                userAgent = currentSettings.userAgent
+                            )
+                        ApiProtocol.ANTHROPIC_MESSAGES ->
+                            anthropicClient.fetchModels(
+                                baseUrl = currentSettings.llmBaseUrl,
+                                apiKey = currentSettings.apiKey,
+                                userAgent = currentSettings.userAgent
+                            )
+                        ApiProtocol.GEMINI_HIGH_THINKING -> {
+                            val msg = geminiThinkingClient.testConnection()
+                            OpenAiLlmClient.ModelsFetchOutcome(
+                                models = listOf(
+                                    DiscoveredModel(
+                                        id = LlmProviderPreset.GEMINI_HIGH_THINKING.defaultModel,
+                                        displayName = msg
+                                    )
+                                ),
+                                rateLimit = null,
+                                modelsListSupported = true
+                            )
+                        }
                     }
                 }
             }
@@ -218,13 +383,18 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
 
-            val llmShort = when (currentSettings.providerType) {
-                LlmProviderType.OPENAI_COMPATIBLE -> currentSettings.modelName.ifBlank { "OpenAI" }
-                LlmProviderType.GEMINI_HIGH_THINKING -> strings.providerGeminiHigh
-            }
-
+            val llmShort = formatLlmSummary(currentSettings)
+            val llmOutcome = llmResult.getOrNull()
             val llmStatus = llmResult.fold(
-                onSuccess = { detail ->
+                onSuccess = { outcome ->
+                    val detail = when {
+                        currentSettings.providerPreset.protocol == ApiProtocol.GEMINI_HIGH_THINKING ->
+                            outcome.models.firstOrNull()?.displayName ?: strings.providerGeminiHigh
+                        outcome.modelsListSupported ->
+                            "${currentSettings.providerPreset.displayName} (${outcome.models.size} models)"
+                        else ->
+                            "${currentSettings.providerPreset.displayName} reachable"
+                    }
                     ServiceStatus(
                         state = ConnectionState.CONNECTED,
                         summary = llmShort,
@@ -248,6 +418,8 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                     llmStatus = llmStatus,
                     availableTools = discoveredTools ?: state.availableTools,
                     toolsError = mcpResult.exceptionOrNull()?.localizedMessage,
+                    discoveredModels = llmOutcome?.models ?: state.discoveredModels,
+                    latestRateLimit = llmOutcome?.rateLimit ?: state.latestRateLimit,
                     lastDiagnostics = TestDiagnostics(
                         mcpStatus = mcpStatus,
                         llmStatus = llmStatus,
@@ -264,7 +436,8 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 steps = emptyList(),
                 runStatus = AgentRunStatus.IDLE,
-                currentStepIndex = 0
+                currentStepIndex = 0,
+                sessionTokenUsage = TokenUsage()
             )
         }
     }
@@ -272,12 +445,13 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
     fun stopAgent() {
         activeAgentJob?.cancel()
         activeAgentJob = null
+        val stoppedText = stringsFor(_uiState.value.settings.language).statusStopped
         _uiState.update { state ->
             val updatedSteps = state.steps.map { step ->
                 if (step.status == StepStatus.RUNNING) {
                     step.copy(
                         status = StepStatus.ERROR,
-                        errorDetail = "Execution stopped by user."
+                        errorDetail = stoppedText
                     )
                 } else {
                     step
@@ -303,7 +477,8 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { state ->
                 state.copy(
                     runStatus = AgentRunStatus.RUNNING,
-                    currentStepIndex = 0
+                    currentStepIndex = 0,
+                    sessionTokenUsage = TokenUsage()
                 )
             }
 
@@ -319,6 +494,10 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             try {
+                if (settings.providerPreset.requiresApiKey && settings.apiKey.isBlank()) {
+                    throw LlmApiException(strings.apiKeyRequiredError(settings.providerPreset.displayName))
+                }
+
                 // 1. Ensure we have fresh Godot MCP tools before invoking the agent
                 val tools = ensureToolsLoaded(settings)
 
@@ -328,11 +507,13 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                     deepPlanContext = executeDeepThinkingPlan(settings, prompt, tools)
                 }
 
-                // 3. Execute Autonomous Multi-Step Agent Loop
-                when (settings.providerType) {
-                    LlmProviderType.OPENAI_COMPATIBLE ->
+                // 3. Execute Autonomous Multi-Step Agent Loop using the selected real protocol
+                when (settings.providerPreset.protocol) {
+                    ApiProtocol.OPENAI_COMPATIBLE ->
                         executeOpenAiAgentLoop(settings, prompt, tools, deepPlanContext)
-                    LlmProviderType.GEMINI_HIGH_THINKING ->
+                    ApiProtocol.ANTHROPIC_MESSAGES ->
+                        executeAnthropicAgentLoop(settings, prompt, tools, deepPlanContext)
+                    ApiProtocol.GEMINI_HIGH_THINKING ->
                         executeGeminiAgentLoop(settings, prompt, tools, deepPlanContext)
                 }
             } catch (e: CancellationException) {
@@ -459,6 +640,28 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun buildAgentSystemPrompt(
+        language: AppLanguage,
+        deepPlanContext: String?
+    ): String {
+        val languageInstruction = when (language) {
+            AppLanguage.ARABIC ->
+                "Respond exclusively in clear, natural Arabic while keeping Godot/MCP technical terms (node types, GDScript identifiers, tool names) accurate."
+            AppLanguage.ENGLISH ->
+                "Respond exclusively in clear, concise English."
+        }
+        return buildString {
+            appendLine("You are an autonomous Godot 4 AI Agent connected to a live Godot 4 editor via MCP tools.")
+            appendLine("Inspect available tools carefully, execute only valid tool names with valid JSON arguments, verify changes, and provide a concise final summary.")
+            appendLine(languageInstruction)
+            if (!deepPlanContext.isNullOrBlank()) {
+                appendLine()
+                appendLine("High-Thinking Execution Plan:")
+                appendLine(deepPlanContext)
+            }
+        }
+    }
+
     private suspend fun executeOpenAiAgentLoop(
         settings: AgentSettings,
         userPrompt: String,
@@ -470,24 +673,7 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             throw LlmApiException("LLM Base URL is empty.")
         }
 
-        val languageInstruction = when (settings.language) {
-            AppLanguage.ARABIC ->
-                "Respond exclusively in clear, natural Arabic while keeping Godot/MCP technical terms (node types, GDScript identifiers, tool names) accurate."
-            AppLanguage.ENGLISH ->
-                "Respond exclusively in clear, concise English."
-        }
-
-        val systemContent = buildString {
-            appendLine("You are an autonomous Godot 4 AI Agent connected to a live Godot 4 editor via MCP tools.")
-            appendLine("Inspect available tools carefully, execute the exact sequence of MCP tool calls needed to fulfill the user's request, verify changes, and provide a concise final summary.")
-            appendLine(languageInstruction)
-            if (!deepPlanContext.isNullOrBlank()) {
-                appendLine()
-                appendLine("High-Thinking Execution Plan:")
-                appendLine(deepPlanContext)
-            }
-        }
-
+        val systemContent = buildAgentSystemPrompt(settings.language, deepPlanContext)
         val messages = mutableListOf<OpenAiMessage>(
             OpenAiMessage.System(systemContent),
             OpenAiMessage.User(userPrompt)
@@ -495,6 +681,8 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
         val maxSteps = settings.maxSteps.coerceIn(AgentSettings.MIN_STEPS, AgentSettings.MAX_STEPS_LIMIT)
         for (step in 1..maxSteps) {
+            trimOpenAiHistoryIfNeeded(messages)
+
             _uiState.update {
                 it.copy(
                     currentStepIndex = step,
@@ -510,12 +698,15 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             )
             val llmElapsed = System.currentTimeMillis() - llmStarted
 
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                state.copy(
                     llmStatus = ServiceStatus(
                         state = ConnectionState.CONNECTED,
-                        summary = settings.modelName.ifBlank { "OpenAI" }
-                    )
+                        summary = formatLlmSummary(settings)
+                    ),
+                    sessionTokenUsage = turnResult.usage?.let { state.sessionTokenUsage + it }
+                        ?: state.sessionTokenUsage,
+                    latestRateLimit = turnResult.rateLimit ?: state.latestRateLimit
                 )
             }
 
@@ -534,7 +725,12 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (turnResult.toolCalls.isEmpty()) {
-                val finalBody = turnResult.assistantText.ifBlank { strings.statusDone }
+                val baseText = turnResult.assistantText.ifBlank { strings.statusDone }
+                val finalBody = if (turnResult.finishReason == "length") {
+                    "$baseText\n\n[${strings.truncatedOutputNotice}]"
+                } else {
+                    baseText
+                }
                 appendStep(
                     AgentStep(
                         id = newId(),
@@ -571,63 +767,159 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             for (call in turnResult.toolCalls) {
-                val stepCardId = newId()
-                val prettyArgs = HttpClients.prettyJson(call.argumentsJson)
-                appendStep(
-                    AgentStep(
-                        id = stepCardId,
-                        stepNumber = step,
-                        type = StepType.TOOL_CALL,
-                        title = call.name,
-                        toolName = call.name,
-                        argumentsJson = prettyArgs,
-                        status = StepStatus.RUNNING
-                    )
+                val execution = executeValidatedToolCall(
+                    settings = settings,
+                    availableTools = tools,
+                    stepNumber = step,
+                    toolName = call.name,
+                    argumentsJson = call.argumentsJson
                 )
-
-                val toolStart = System.currentTimeMillis()
-                val toolOutputForModel: String = try {
-                    val result = mcpClient.callTool(
-                        mcpUrl = settings.mcpUrl,
-                        userAgent = settings.userAgent,
-                        toolName = call.name,
-                        argumentsJson = call.argumentsJson
-                    )
-                    val elapsed = System.currentTimeMillis() - toolStart
-                    val prettyResult = HttpClients.prettyJson(result.rawJson)
-                    updateStep(stepCardId) { existing ->
-                        existing.copy(
-                            body = result.contentText,
-                            resultJson = prettyResult,
-                            status = if (result.isError) StepStatus.ERROR else StepStatus.SUCCESS,
-                            errorDetail = if (result.isError) result.contentText else null,
-                            durationMs = elapsed
-                        )
-                    }
-                    result.contentText
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    val elapsed = System.currentTimeMillis() - toolStart
-                    val err = e.localizedMessage ?: strings.toolErrorTitle
-                    updateStep(stepCardId) { existing ->
-                        existing.copy(
-                            status = StepStatus.ERROR,
-                            errorDetail = err,
-                            durationMs = elapsed
-                        )
-                    }
-                    "Tool execution error: $err"
-                }
-
                 messages.add(
                     OpenAiMessage.ToolResult(
                         toolCallId = call.id,
                         name = call.name,
-                        content = toolOutputForModel
+                        content = execution.modelFeedback
                     )
                 )
             }
+        }
+
+        appendStep(
+            AgentStep(
+                id = newId(),
+                stepNumber = maxSteps,
+                type = StepType.ERROR,
+                title = strings.maxStepsReachedTitle(maxSteps),
+                body = strings.maxStepsReachedBody(maxSteps),
+                status = StepStatus.ERROR,
+                errorDetail = strings.maxStepsReachedBody(maxSteps)
+            )
+        )
+        _uiState.update { it.copy(runStatus = AgentRunStatus.MAX_STEPS_REACHED) }
+    }
+
+    private suspend fun executeAnthropicAgentLoop(
+        settings: AgentSettings,
+        userPrompt: String,
+        tools: List<McpTool>,
+        deepPlanContext: String?
+    ) {
+        val strings = stringsFor(settings.language)
+        if (settings.llmBaseUrl.isBlank()) {
+            throw LlmApiException("Anthropic Base URL is empty.")
+        }
+
+        val systemPrompt = buildAgentSystemPrompt(settings.language, deepPlanContext)
+        val messages = mutableListOf<AnthropicMessage>(
+            AnthropicMessage.UserText(userPrompt)
+        )
+
+        val maxSteps = settings.maxSteps.coerceIn(AgentSettings.MIN_STEPS, AgentSettings.MAX_STEPS_LIMIT)
+        for (step in 1..maxSteps) {
+            trimAnthropicHistoryIfNeeded(messages)
+
+            _uiState.update {
+                it.copy(
+                    currentStepIndex = step,
+                    llmStatus = ServiceStatus(ConnectionState.CHECKING, strings.stepCounterLabel(step, maxSteps))
+                )
+            }
+
+            val llmStarted = System.currentTimeMillis()
+            val turnResult = anthropicClient.createMessageTurn(
+                settings = settings,
+                systemPrompt = systemPrompt,
+                messages = messages,
+                tools = tools
+            )
+            val llmElapsed = System.currentTimeMillis() - llmStarted
+
+            _uiState.update { state ->
+                state.copy(
+                    llmStatus = ServiceStatus(
+                        state = ConnectionState.CONNECTED,
+                        summary = formatLlmSummary(settings)
+                    ),
+                    sessionTokenUsage = turnResult.usage?.let { state.sessionTokenUsage + it }
+                        ?: state.sessionTokenUsage,
+                    latestRateLimit = turnResult.rateLimit ?: state.latestRateLimit
+                )
+            }
+
+            if (!turnResult.reasoningText.isNullOrBlank()) {
+                appendStep(
+                    AgentStep(
+                        id = newId(),
+                        stepNumber = step,
+                        type = StepType.REASONING,
+                        title = strings.reasoningTitle(step),
+                        body = turnResult.reasoningText,
+                        status = StepStatus.SUCCESS,
+                        durationMs = llmElapsed
+                    )
+                )
+            }
+
+            if (turnResult.toolUses.isEmpty()) {
+                val baseText = turnResult.assistantText.ifBlank { strings.statusDone }
+                val finalBody = if (turnResult.stopReason == "max_tokens") {
+                    "$baseText\n\n[${strings.truncatedOutputNotice}]"
+                } else {
+                    baseText
+                }
+                appendStep(
+                    AgentStep(
+                        id = newId(),
+                        stepNumber = step,
+                        type = StepType.ASSISTANT_FINAL,
+                        title = strings.finalResponseTitle(step),
+                        body = finalBody,
+                        status = StepStatus.SUCCESS,
+                        durationMs = llmElapsed
+                    )
+                )
+                _uiState.update { it.copy(runStatus = AgentRunStatus.COMPLETED) }
+                return
+            }
+
+            if (turnResult.assistantText.isNotBlank()) {
+                appendStep(
+                    AgentStep(
+                        id = newId(),
+                        stepNumber = step,
+                        type = StepType.REASONING,
+                        title = strings.reasoningTitle(step),
+                        body = turnResult.assistantText,
+                        status = StepStatus.SUCCESS
+                    )
+                )
+            }
+
+            messages.add(
+                AnthropicMessage.AssistantTurn(
+                    text = turnResult.assistantText.ifBlank { null },
+                    toolUses = turnResult.toolUses
+                )
+            )
+
+            val toolResults = mutableListOf<AnthropicToolResultItem>()
+            for (call in turnResult.toolUses) {
+                val execution = executeValidatedToolCall(
+                    settings = settings,
+                    availableTools = tools,
+                    stepNumber = step,
+                    toolName = call.name,
+                    argumentsJson = call.argumentsJson
+                )
+                toolResults.add(
+                    AnthropicToolResultItem(
+                        toolUseId = call.id,
+                        content = execution.modelFeedback,
+                        isError = execution.isError
+                    )
+                )
+            }
+            messages.add(AnthropicMessage.UserToolResults(toolResults))
         }
 
         appendStep(
@@ -740,61 +1032,20 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
             val resultsArray = JSONArray()
             for (call in decision.toolCalls) {
-                val cardId = newId()
-                appendStep(
-                    AgentStep(
-                        id = cardId,
-                        stepNumber = step,
-                        type = StepType.TOOL_CALL,
-                        title = call.name,
-                        toolName = call.name,
-                        argumentsJson = HttpClients.prettyJson(call.argumentsJson),
-                        status = StepStatus.RUNNING
-                    )
+                val execution = executeValidatedToolCall(
+                    settings = settings,
+                    availableTools = tools,
+                    stepNumber = step,
+                    toolName = call.name,
+                    argumentsJson = call.argumentsJson
                 )
-
-                val toolStart = System.currentTimeMillis()
-                val toolResultPayload = try {
-                    val res = mcpClient.callTool(
-                        mcpUrl = settings.mcpUrl,
-                        userAgent = settings.userAgent,
-                        toolName = call.name,
-                        argumentsJson = call.argumentsJson
-                    )
-                    val toolElapsed = System.currentTimeMillis() - toolStart
-                    updateStep(cardId) { s ->
-                        s.copy(
-                            body = res.contentText,
-                            resultJson = HttpClients.prettyJson(res.rawJson),
-                            status = if (res.isError) StepStatus.ERROR else StepStatus.SUCCESS,
-                            errorDetail = if (res.isError) res.contentText else null,
-                            durationMs = toolElapsed
-                        )
-                    }
+                resultsArray.put(
                     JSONObject().apply {
                         put("tool", call.name)
-                        put("isError", res.isError)
-                        put("content", res.contentText)
+                        put("isError", execution.isError)
+                        put("content", execution.modelFeedback)
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    val toolElapsed = System.currentTimeMillis() - toolStart
-                    val err = e.localizedMessage ?: strings.toolErrorTitle
-                    updateStep(cardId) { s ->
-                        s.copy(
-                            status = StepStatus.ERROR,
-                            errorDetail = err,
-                            durationMs = toolElapsed
-                        )
-                    }
-                    JSONObject().apply {
-                        put("tool", call.name)
-                        put("isError", true)
-                        put("error", err)
-                    }
-                }
-                resultsArray.put(toolResultPayload)
+                )
             }
 
             nextInput = "Tool execution results:\n${resultsArray.toString(2)}\nDecide the next tool_calls or provide final_answer."
@@ -812,6 +1063,150 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             )
         )
         _uiState.update { it.copy(runStatus = AgentRunStatus.MAX_STEPS_REACHED) }
+    }
+
+    private data class ToolCallExecutionOutcome(
+        val modelFeedback: String,
+        val isError: Boolean
+    )
+
+    private suspend fun executeValidatedToolCall(
+        settings: AgentSettings,
+        availableTools: List<McpTool>,
+        stepNumber: Int,
+        toolName: String,
+        argumentsJson: String
+    ): ToolCallExecutionOutcome {
+        val strings = stringsFor(settings.language)
+        val stepCardId = newId()
+        val prettyArgs = HttpClients.prettyJson(argumentsJson)
+        appendStep(
+            AgentStep(
+                id = stepCardId,
+                stepNumber = stepNumber,
+                type = StepType.TOOL_CALL,
+                title = toolName,
+                toolName = toolName,
+                argumentsJson = prettyArgs,
+                status = StepStatus.RUNNING
+            )
+        )
+
+        // 1. Validate tool exists in MCP tools/list
+        if (availableTools.none { it.name == toolName }) {
+            val validNames = availableTools.joinToString(", ") { it.name }.ifBlank { "none" }
+            val err = "${strings.unknownToolError(toolName)} Available tools: $validNames"
+            updateStep(stepCardId) { existing ->
+                existing.copy(
+                    status = StepStatus.ERROR,
+                    errorDetail = err,
+                    durationMs = 0L
+                )
+            }
+            return ToolCallExecutionOutcome(modelFeedback = err, isError = true)
+        }
+
+        // 2. Validate JSON arguments form a valid JSON object before invoking MCP
+        val cleanArgs = argumentsJson.trim().ifBlank { "{}" }
+        val argsValidError = runCatching { JSONObject(cleanArgs) }.exceptionOrNull()
+        if (argsValidError != null) {
+            val err = "Invalid JSON arguments for tool '$toolName': ${argsValidError.localizedMessage}"
+            updateStep(stepCardId) { existing ->
+                existing.copy(
+                    status = StepStatus.ERROR,
+                    errorDetail = err,
+                    durationMs = 0L
+                )
+            }
+            return ToolCallExecutionOutcome(modelFeedback = err, isError = true)
+        }
+
+        val toolStart = System.currentTimeMillis()
+        return try {
+            val result = mcpClient.callTool(
+                mcpUrl = settings.mcpUrl,
+                userAgent = settings.userAgent,
+                toolName = toolName,
+                argumentsJson = cleanArgs
+            )
+            val elapsed = System.currentTimeMillis() - toolStart
+            val uiJson = capText(HttpClients.prettyJson(result.rawJson), MAX_UI_RESULT_CHARS)
+            val boundedModelFeedback = capText(result.contentText, MAX_TOOL_OUTPUT_CHARS)
+
+            updateStep(stepCardId) { existing ->
+                existing.copy(
+                    body = capText(result.contentText, MAX_UI_RESULT_CHARS),
+                    resultJson = uiJson,
+                    status = if (result.isError) StepStatus.ERROR else StepStatus.SUCCESS,
+                    errorDetail = if (result.isError) result.contentText else null,
+                    durationMs = elapsed
+                )
+            }
+            ToolCallExecutionOutcome(
+                modelFeedback = boundedModelFeedback,
+                isError = result.isError
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val elapsed = System.currentTimeMillis() - toolStart
+            val err = e.localizedMessage ?: strings.toolErrorTitle
+            updateStep(stepCardId) { existing ->
+                existing.copy(
+                    status = StepStatus.ERROR,
+                    errorDetail = err,
+                    durationMs = elapsed
+                )
+            }
+            ToolCallExecutionOutcome(
+                modelFeedback = "Tool execution error: $err",
+                isError = true
+            )
+        }
+    }
+
+    private fun capText(text: String, maxChars: Int): String {
+        if (text.length <= maxChars) return text
+        val omitted = text.length - maxChars
+        return text.take(maxChars) + "\n...[truncated $omitted chars to stay within context limits]"
+    }
+
+    private fun trimOpenAiHistoryIfNeeded(messages: MutableList<OpenAiMessage>) {
+        // Estimate size; keep index 0 (System) and index 1 (User), prune oldest assistant/tool pairs cleanly
+        fun totalChars(): Int = messages.sumOf {
+            when (it) {
+                is OpenAiMessage.System -> it.content.length
+                is OpenAiMessage.User -> it.content.length
+                is OpenAiMessage.Assistant -> (it.content?.length ?: 0) + it.toolCalls.sumOf { tc -> tc.argumentsJson.length }
+                is OpenAiMessage.ToolResult -> it.content.length
+            }
+        }
+        while (totalChars() > MAX_HISTORY_ESTIMATED_CHARS && messages.size > 4) {
+            // Remove oldest message after System + User, and any trailing orphan ToolResult items
+            val removed = messages.removeAt(2)
+            if (removed is OpenAiMessage.Assistant && removed.toolCalls.isNotEmpty()) {
+                while (messages.size > 2 && messages[2] is OpenAiMessage.ToolResult) {
+                    messages.removeAt(2)
+                }
+            }
+        }
+    }
+
+    private fun trimAnthropicHistoryIfNeeded(messages: MutableList<AnthropicMessage>) {
+        fun totalChars(): Int = messages.sumOf {
+            when (it) {
+                is AnthropicMessage.UserText -> it.text.length
+                is AnthropicMessage.AssistantTurn -> (it.text?.length ?: 0) + it.toolUses.sumOf { tu -> tu.argumentsJson.length }
+                is AnthropicMessage.UserToolResults -> it.results.sumOf { r -> r.content.length }
+            }
+        }
+        // Keep index 0 (initial user prompt); prune oldest AssistantTurn + UserToolResults pair
+        while (totalChars() > MAX_HISTORY_ESTIMATED_CHARS && messages.size > 3) {
+            messages.removeAt(1)
+            if (messages.size > 1 && messages[1] is AnthropicMessage.UserToolResults) {
+                messages.removeAt(1)
+            }
+        }
     }
 
     private fun appendStep(step: AgentStep) {

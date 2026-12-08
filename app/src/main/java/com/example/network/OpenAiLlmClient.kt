@@ -1,7 +1,14 @@
 package com.example.network
 
 import com.example.model.AgentSettings
+import com.example.model.ApiKeyDetector
+import com.example.model.ApiProtocol
+import com.example.model.DiscoveredModel
+import com.example.model.KeyVerificationResult
+import com.example.model.LlmProviderPreset
 import com.example.model.McpTool
+import com.example.model.RateLimitInfo
+import com.example.model.TokenUsage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -23,7 +30,9 @@ data class OpenAiChatTurnResult(
     val assistantText: String,
     val reasoningText: String?,
     val toolCalls: List<OpenAiToolCall>,
-    val finishReason: String?
+    val finishReason: String?,
+    val usage: TokenUsage? = null,
+    val rateLimit: RateLimitInfo? = null
 )
 
 sealed interface OpenAiMessage {
@@ -46,41 +55,57 @@ class OpenAiLlmClient(
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    suspend fun testConnection(settings: AgentSettings): String = withContext(Dispatchers.IO) {
-        val modelsUrl = resolveModelsUrl(settings.llmBaseUrl)
+    data class ModelsFetchOutcome(
+        val models: List<DiscoveredModel>,
+        val rateLimit: RateLimitInfo?,
+        val modelsListSupported: Boolean
+    )
+
+    suspend fun fetchModels(
+        baseUrl: String,
+        apiKey: String,
+        userAgent: String
+    ): ModelsFetchOutcome = withContext(Dispatchers.IO) {
+        val modelsUrl = resolveModelsUrl(baseUrl)
         try {
             val requestBuilder = Request.Builder()
                 .url(modelsUrl)
                 .get()
-                .header("User-Agent", settings.userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
+                .header("User-Agent", userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
                 .header("Accept", "application/json")
 
-            if (settings.apiKey.isNotBlank()) {
-                requestBuilder.header("Authorization", "Bearer ${settings.apiKey.trim()}")
+            if (apiKey.isNotBlank()) {
+                requestBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
             }
 
             client.newCall(requestBuilder.build()).execute().use { response ->
                 val body = response.body?.string().orEmpty()
+                val rateLimit = parseOpenAiRateLimit(response)
                 when {
                     response.isSuccessful -> {
-                        val count = runCatching {
-                            JSONObject(body).optJSONArray("data")?.length()
-                        }.getOrNull()
-                        if (count != null) {
-                            "Connected ($count models listed)"
-                        } else {
-                            "Endpoint reachable (HTTP ${response.code})"
-                        }
+                        val models = parseModelsResponse(body)
+                        ModelsFetchOutcome(
+                            models = models,
+                            rateLimit = rateLimit,
+                            modelsListSupported = true
+                        )
                     }
                     response.code == 401 || response.code == 403 ->
                         throw LlmApiException("Authentication failed (HTTP ${response.code}). Verify your API key.")
-                    response.code == 404 || response.code == 405 -> {
-                        // Some OpenAI-compatible proxies expose only /chat/completions without /models
-                        "Server reachable at ${resolveChatCompletionsUrl(settings.llmBaseUrl)} (/models returned HTTP ${response.code})"
+                    response.code == 404 || response.code == 405 ->
+                        ModelsFetchOutcome(
+                            models = emptyList(),
+                            rateLimit = rateLimit,
+                            modelsListSupported = false
+                        )
+                    response.code == 429 -> {
+                        val retryAfter = response.header("retry-after")
+                        val hint = retryAfter?.let { " Retry after ${it}s." }.orEmpty()
+                        throw LlmApiException("Rate limit exceeded (HTTP 429).$hint")
                     }
                     else -> {
                         val errMsg = extractApiError(body) ?: response.message
-                        throw LlmApiException("LLM HTTP ${response.code}: $errMsg")
+                        throw LlmApiException("HTTP ${response.code}: $errMsg")
                     }
                 }
             }
@@ -88,6 +113,159 @@ class OpenAiLlmClient(
             throw e
         } catch (e: Exception) {
             throw LlmApiException(HttpClients.friendlyNetworkError(modelsUrl, e), e)
+        }
+    }
+
+    /**
+     * Verifies an API key (or custom local server) against live /models endpoints.
+     * Never invents fake models; reports exact discovered models and HTTP failures.
+     */
+    suspend fun verifyKeyAndDiscoverModels(
+        apiKey: String,
+        preferredPreset: LlmProviderPreset,
+        customBaseUrl: String,
+        userAgent: String,
+        anthropicClient: AnthropicLlmClient
+    ): KeyVerificationResult = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        val cleanBase = customBaseUrl.trim()
+
+        // Local/custom endpoint without API key (e.g. Ollama, LM Studio, vLLM)
+        if (cleanKey.isEmpty()) {
+            if (preferredPreset == LlmProviderPreset.CUSTOM || !preferredPreset.requiresApiKey) {
+                val targetUrl = cleanBase.ifBlank { preferredPreset.defaultBaseUrl }
+                if (targetUrl.isBlank()) {
+                    return@withContext KeyVerificationResult(
+                        isSuccess = false,
+                        matchedPreset = preferredPreset,
+                        resolvedBaseUrl = "",
+                        message = "Base URL is required for custom endpoint."
+                    )
+                }
+                return@withContext try {
+                    val outcome = fetchModels(targetUrl, "", userAgent)
+                    KeyVerificationResult(
+                        isSuccess = true,
+                        matchedPreset = preferredPreset,
+                        resolvedBaseUrl = targetUrl,
+                        models = outcome.models,
+                        rateLimit = outcome.rateLimit,
+                        modelsListSupported = outcome.modelsListSupported,
+                        message = if (outcome.modelsListSupported) {
+                            "${preferredPreset.displayName}: ${outcome.models.size} models available"
+                        } else {
+                            "${preferredPreset.displayName}: endpoint reachable (/models not exposed)"
+                        }
+                    )
+                } catch (e: Exception) {
+                    KeyVerificationResult(
+                        isSuccess = false,
+                        matchedPreset = preferredPreset,
+                        resolvedBaseUrl = targetUrl,
+                        message = e.localizedMessage ?: "Failed to connect to $targetUrl"
+                    )
+                }
+            }
+            return@withContext KeyVerificationResult(
+                isSuccess = false,
+                matchedPreset = preferredPreset,
+                resolvedBaseUrl = cleanBase.ifBlank { preferredPreset.defaultBaseUrl },
+                message = "API key is empty."
+            )
+        }
+
+        // If user explicitly chose CUSTOM with a custom URL and no exact prefix overrides it,
+        // try the custom URL first before falling back to public presets.
+        val exactPreset = ApiKeyDetector.detectExactPreset(cleanKey)
+        if (preferredPreset == LlmProviderPreset.CUSTOM && exactPreset == null && cleanBase.isNotBlank()) {
+            try {
+                val outcome = fetchModels(cleanBase, cleanKey, userAgent)
+                return@withContext KeyVerificationResult(
+                    isSuccess = true,
+                    matchedPreset = LlmProviderPreset.CUSTOM,
+                    resolvedBaseUrl = cleanBase,
+                    models = outcome.models,
+                    rateLimit = outcome.rateLimit,
+                    modelsListSupported = outcome.modelsListSupported,
+                    message = if (outcome.modelsListSupported) {
+                        "Custom endpoint verified (${outcome.models.size} models)"
+                    } else {
+                        "Custom endpoint reachable (/models not supported)"
+                    }
+                )
+            } catch (_: Exception) {
+                // Fall through to standard candidate probing if custom endpoint failed
+            }
+        }
+
+        val candidates = ApiKeyDetector.candidatePresetsForProbe(cleanKey, preferredPreset)
+        val probeErrors = mutableListOf<String>()
+
+        for (preset in candidates) {
+            val urlsToTry = buildList {
+                if (preset == preferredPreset && cleanBase.isNotBlank()) {
+                    add(cleanBase)
+                }
+                if (preset.defaultBaseUrl.isNotBlank()) {
+                    add(preset.defaultBaseUrl)
+                }
+                addAll(preset.mirrorBaseUrls)
+            }.distinct()
+
+            for (url in urlsToTry) {
+                try {
+                    val outcome = if (preset.protocol == ApiProtocol.ANTHROPIC_MESSAGES) {
+                        anthropicClient.fetchModels(url, cleanKey, userAgent)
+                    } else {
+                        fetchModels(url, cleanKey, userAgent)
+                    }
+
+                    // During multi-provider probing, only accept a provider if /models succeeded
+                    // (or if this is the single explicitly matched/selected custom endpoint).
+                    val singleTarget = candidates.size == 1 && url == cleanBase
+                    if (outcome.modelsListSupported || singleTarget) {
+                        return@withContext KeyVerificationResult(
+                            isSuccess = true,
+                            matchedPreset = preset,
+                            resolvedBaseUrl = url,
+                            models = outcome.models,
+                            rateLimit = outcome.rateLimit,
+                            modelsListSupported = outcome.modelsListSupported,
+                            message = if (outcome.modelsListSupported) {
+                                "${preset.displayName} verified (${outcome.models.size} models)"
+                            } else {
+                                "${preset.displayName} reachable (/models not supported)"
+                            }
+                        )
+                    } else {
+                        probeErrors.add("${preset.displayName}: /models unsupported")
+                    }
+                } catch (e: Exception) {
+                    val shortMsg = e.localizedMessage?.take(90) ?: "Failed"
+                    probeErrors.add("${preset.displayName}: $shortMsg")
+                }
+            }
+        }
+
+        val fallbackPreset = exactPreset ?: preferredPreset
+        KeyVerificationResult(
+            isSuccess = false,
+            matchedPreset = fallbackPreset,
+            resolvedBaseUrl = cleanBase.ifBlank { fallbackPreset.defaultBaseUrl },
+            message = probeErrors.firstOrNull() ?: "Key verification failed across known providers."
+        )
+    }
+
+    suspend fun testConnection(settings: AgentSettings): String = withContext(Dispatchers.IO) {
+        val outcome = fetchModels(
+            baseUrl = settings.llmBaseUrl,
+            apiKey = settings.apiKey,
+            userAgent = settings.userAgent
+        )
+        if (outcome.modelsListSupported) {
+            "Connected (${outcome.models.size} models listed)"
+        } else {
+            "Server reachable at ${resolveChatCompletionsUrl(settings.llmBaseUrl)} (/models not exposed)"
         }
     }
 
@@ -106,7 +284,7 @@ class OpenAiLlmClient(
             }
         }
 
-        val rawBody = try {
+        val (rawBody, rateLimit) = try {
             val requestBuilder = Request.Builder()
                 .url(endpoint)
                 .post(payload.toString().toRequestBody(jsonMediaType))
@@ -120,11 +298,13 @@ class OpenAiLlmClient(
 
             client.newCall(requestBuilder.build()).execute().use { response ->
                 val text = response.body?.string().orEmpty()
+                val rateInfo = parseOpenAiRateLimit(response)
                 if (!response.isSuccessful) {
+                    val retryAfter = response.header("retry-after")?.let { " (Retry-After: ${it}s)" }.orEmpty()
                     val detail = extractApiError(text) ?: text.take(400).ifBlank { response.message }
-                    throw LlmApiException("LLM HTTP ${response.code}: $detail")
+                    throw LlmApiException("LLM HTTP ${response.code}$retryAfter: $detail")
                 }
-                text
+                text to rateInfo
             }
         } catch (e: LlmApiException) {
             throw e
@@ -132,7 +312,7 @@ class OpenAiLlmClient(
             throw LlmApiException(HttpClients.friendlyNetworkError(endpoint, e), e)
         }
 
-        parseChatCompletionResponse(rawBody)
+        parseChatCompletionResponse(rawBody, rateLimit)
     }
 
     private fun buildMessagesArray(messages: List<OpenAiMessage>): JSONArray {
@@ -217,7 +397,57 @@ class OpenAiLlmClient(
         return array
     }
 
-    private fun parseChatCompletionResponse(rawBody: String): OpenAiChatTurnResult {
+    private fun parseModelsResponse(body: String): List<DiscoveredModel> {
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val data = root.optJSONArray("data") ?: root.optJSONArray("models") ?: return emptyList()
+        val list = mutableListOf<DiscoveredModel>()
+        for (i in 0 until data.length()) {
+            val item = data.optJSONObject(i) ?: continue
+            val rawId = item.optString("id").trim().ifBlank { item.optString("name").trim() }
+            val id = rawId.removePrefix("models/")
+            if (id.isEmpty()) continue
+            val displayName = item.optString("name").trim()
+                .takeIf { it.isNotBlank() && !it.startsWith("models/") }
+                ?: id
+            val topProvider = item.optJSONObject("top_provider")
+            val ctx = listOf(
+                item.optInt("context_length", 0),
+                item.optInt("context_window", 0),
+                item.optInt("max_model_len", 0),
+                item.optInt("input_token_limit", 0),
+                topProvider?.optInt("context_length", 0) ?: 0
+            ).firstOrNull { it > 0 }
+            val ownedBy = item.optString("owned_by").trim().ifBlank { null }
+            list.add(
+                DiscoveredModel(
+                    id = id,
+                    displayName = displayName,
+                    contextWindowTokens = ctx,
+                    ownedBy = ownedBy
+                )
+            )
+        }
+        return list.distinctBy { it.id }.sortedBy { it.id.lowercase() }
+    }
+
+    private fun parseOpenAiRateLimit(response: okhttp3.Response): RateLimitInfo? {
+        val remReq = response.header("x-ratelimit-remaining-requests")?.toIntOrNull()
+            ?: response.header("x-ratelimit-remaining-requests-day")?.toIntOrNull()
+        val remTok = response.header("x-ratelimit-remaining-tokens")?.toIntOrNull()
+        val reset = response.header("x-ratelimit-reset-requests")
+            ?: response.header("retry-after")
+        if (remReq == null && remTok == null && reset == null) return null
+        return RateLimitInfo(
+            remainingRequests = remReq,
+            remainingTokens = remTok,
+            resetWindow = reset
+        )
+    }
+
+    private fun parseChatCompletionResponse(
+        rawBody: String,
+        rateLimit: RateLimitInfo?
+    ): OpenAiChatTurnResult {
         val root = try {
             JSONObject(rawBody)
         } catch (e: Exception) {
@@ -268,11 +498,25 @@ class OpenAiLlmClient(
             }
         }
 
+        val usageObj = root.optJSONObject("usage")
+        val usage = usageObj?.let {
+            val input = it.optInt("prompt_tokens", it.optInt("input_tokens", 0))
+            val output = it.optInt("completion_tokens", it.optInt("output_tokens", 0))
+            val total = it.optInt("total_tokens", input + output)
+            TokenUsage(
+                inputTokens = input,
+                outputTokens = output,
+                totalTokens = total
+            )
+        }
+
         return OpenAiChatTurnResult(
             assistantText = content,
             reasoningText = reasoning,
             toolCalls = toolCalls,
-            finishReason = finishReason
+            finishReason = finishReason,
+            usage = usage,
+            rateLimit = rateLimit
         )
     }
 
@@ -291,6 +535,7 @@ class OpenAiLlmClient(
         val clean = normalizeBase(baseUrl)
         return when {
             clean.endsWith("/chat/completions") -> clean
+            clean.endsWith("/models") -> clean.removeSuffix("/models") + "/chat/completions"
             else -> "$clean/chat/completions"
         }
     }

@@ -31,7 +31,6 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,11 +57,13 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.model.AgentConsoleUiState
 import com.example.model.AgentRunStatus
-import com.example.model.LlmProviderType
+import com.example.model.ApiProtocol
+import com.example.model.LlmProviderPreset
 import com.example.ui.components.AgentTopBar
 import com.example.ui.components.StepCard
 import com.example.ui.components.ToolsPanelContent
@@ -81,7 +82,6 @@ import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.SurfaceSidebar
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -195,7 +195,7 @@ fun AgentConsoleScreen(
                         onPromptChange = { promptText = it },
                         isRunning = state.runStatus == AgentRunStatus.RUNNING,
                         useDeepPlan = state.useDeepThinkingBeforeRun,
-                        providerType = state.settings.providerType,
+                        providerPreset = state.settings.providerPreset,
                         onToggleDeepPlan = { onToggleDeepPlan(!state.useDeepThinkingBeforeRun) },
                         onSend = {
                             val text = promptText.trim()
@@ -254,11 +254,28 @@ private fun MinimalRunStatusLine(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = color
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val usage = state.sessionTokenUsage
+            if (usage.totalTokens > 0) {
+                Text(
+                    text = strings.tokenUsageSummary(usage.inputTokens, usage.outputTokens),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    maxLines = 1
+                )
+            }
+        }
 
         if (state.runStatus != AgentRunStatus.RUNNING) {
             IconButton(
@@ -284,9 +301,11 @@ private fun MinimalEmptyState(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
-    val providerLabel = when (state.settings.providerType) {
-        LlmProviderType.OPENAI_COMPATIBLE -> strings.providerOpenAi
-        LlmProviderType.GEMINI_HIGH_THINKING -> strings.providerGeminiHigh
+    val providerEndpointLabel = when (state.settings.providerPreset.protocol) {
+        ApiProtocol.GEMINI_HIGH_THINKING -> strings.providerGeminiHigh
+        ApiProtocol.OPENAI_COMPATIBLE,
+        ApiProtocol.ANTHROPIC_MESSAGES ->
+            "${state.settings.providerPreset.displayName} · ${state.settings.modelName}"
     }
 
     Column(
@@ -304,8 +323,10 @@ private fun MinimalEmptyState(
         Spacer(modifier = Modifier.height(6.dp))
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Text(
-                text = "${state.settings.mcpUrl}  →  $providerLabel",
-                style = MonoCodeStyle.copy(color = TextMuted)
+                text = "${state.settings.mcpUrl}  →  $providerEndpointLabel",
+                style = MonoCodeStyle.copy(color = TextMuted),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -317,13 +338,14 @@ private fun MinimalInputDock(
     onPromptChange: (String) -> Unit,
     isRunning: Boolean,
     useDeepPlan: Boolean,
-    providerType: LlmProviderType,
+    providerPreset: LlmProviderPreset,
     onToggleDeepPlan: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit
 ) {
     val strings = LocalAppStrings.current
-    val thinkingActive = useDeepPlan || providerType == LlmProviderType.GEMINI_HIGH_THINKING
+    val isBuiltInGemini = providerPreset.protocol == ApiProtocol.GEMINI_HIGH_THINKING
+    val thinkingActive = useDeepPlan || isBuiltInGemini
 
     Box(
         modifier = Modifier
@@ -349,7 +371,7 @@ private fun MinimalInputDock(
             ) {
                 IconButton(
                     onClick = {
-                        if (providerType != LlmProviderType.GEMINI_HIGH_THINKING) {
+                        if (!isBuiltInGemini) {
                             onToggleDeepPlan()
                         }
                     },

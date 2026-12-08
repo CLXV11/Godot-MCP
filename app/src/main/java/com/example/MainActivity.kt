@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
                                     onSaveSettings = agentViewModel::saveSettings,
                                     onResetDefaults = agentViewModel::resetSettings,
                                     onTestConnection = agentViewModel::testConnections,
+                                    onVerifyKey = agentViewModel::verifyKeyAndDiscoverModels,
                                     onSelectLanguage = agentViewModel::setLanguage,
                                     onBack = { destination = AppDestination.CONSOLE }
                                 )

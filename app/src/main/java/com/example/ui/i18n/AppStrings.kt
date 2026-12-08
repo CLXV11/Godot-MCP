@@ -76,7 +76,20 @@ data class AppStrings(
     val maxStepsReachedTitle: (Int) -> String,
     val maxStepsReachedBody: (Int) -> String,
     val stepCounterLabel: (Int, Int) -> String,
-    val toggleLanguageDesc: String
+    val toggleLanguageDesc: String,
+    val verifyKeyAndModels: String,
+    val verifyingKeyLabel: String,
+    val detectedKeyFormat: (String) -> String,
+    val availableModelsLabel: (Int) -> String,
+    val filterModelsPlaceholder: String,
+    val contextWindowLabel: (Int) -> String,
+    val noModelsDiscoveredHint: String,
+    val firebaseModeActiveHint: String,
+    val tokenUsageSummary: (Int, Int) -> String,
+    val rateLimitRemaining: (Int) -> String,
+    val truncatedOutputNotice: String,
+    val apiKeyRequiredError: (String) -> String,
+    val unknownToolError: (String) -> String
 )
 
 val EnglishStrings = AppStrings(
@@ -133,7 +146,7 @@ val EnglishStrings = AppStrings(
     sectionLanguage = "LANGUAGE",
     sectionConnection = "CONNECTION",
     sectionProvider = "LLM PROVIDER",
-    sectionEndpoints = "ENDPOINTS",
+    sectionEndpoints = "CREDENTIALS & MODELS",
     sectionMaxSteps = "MAX AGENT STEPS",
     godotMcpLabel = "Godot MCP",
     llmApiLabel = "LLM API",
@@ -142,7 +155,7 @@ val EnglishStrings = AppStrings(
     mcpUrlLabel = "Godot MCP URL",
     llmBaseUrlLabel = "LLM Base URL",
     apiKeyLabel = "API Key",
-    apiKeyPlaceholder = "sk-... (optional for local server)",
+    apiKeyPlaceholder = "sk-... / sk-ant-... / gsk_... / AIza...",
     modelLabel = "Model",
     userAgentLabel = "User-Agent",
     savedLocally = "Saved locally",
@@ -154,7 +167,20 @@ val EnglishStrings = AppStrings(
     maxStepsReachedTitle = { max -> "Max steps reached ($max)" },
     maxStepsReachedBody = { max -> "Stopped after reaching the limit of $max steps. Adjust Max Steps in Settings if needed." },
     stepCounterLabel = { step, max -> "Step $step/$max" },
-    toggleLanguageDesc = "Switch language"
+    toggleLanguageDesc = "Switch language",
+    verifyKeyAndModels = "Verify & Load Models",
+    verifyingKeyLabel = "Verifying…",
+    detectedKeyFormat = { provider -> "Key format matches: $provider" },
+    availableModelsLabel = { count -> "Available Models ($count)" },
+    filterModelsPlaceholder = "Filter models…",
+    contextWindowLabel = { tokens -> "${tokens / 1000}K ctx" },
+    noModelsDiscoveredHint = "Paste an API key and tap Verify to load live models from the provider.",
+    firebaseModeActiveHint = "Uses built-in Gemini 4 Carbon High-Thinking (no API key required).",
+    tokenUsageSummary = { input, output -> "$input in · $output out" },
+    rateLimitRemaining = { remaining -> "$remaining req left" },
+    truncatedOutputNotice = "Output stopped at the model token limit.",
+    apiKeyRequiredError = { provider -> "An API key is required for $provider." },
+    unknownToolError = { toolName -> "Tool '$toolName' does not exist in Godot MCP tools/list." }
 )
 
 val ArabicStrings = AppStrings(
@@ -211,7 +237,7 @@ val ArabicStrings = AppStrings(
     sectionLanguage = "اللغة",
     sectionConnection = "الاتصال",
     sectionProvider = "مزوّد LLM",
-    sectionEndpoints = "نقاط الاتصال",
+    sectionEndpoints = "المفاتيح والنماذج",
     sectionMaxSteps = "الحد الأقصى للخطوات",
     godotMcpLabel = "خادم Godot MCP",
     llmApiLabel = "واجهة LLM API",
@@ -219,8 +245,8 @@ val ArabicStrings = AppStrings(
     providerGeminiHigh = "Gemini تفكير عالٍ",
     mcpUrlLabel = "رابط خادم MCP (URL)",
     llmBaseUrlLabel = "الرابط الأساسي لـ LLM (Base URL)",
-    apiKeyLabel = "مفتاح API (API Key)",
-    apiKeyPlaceholder = "sk-... (اختياري للخادم المحلي)",
+    apiKeyLabel = "مفتاح API",
+    apiKeyPlaceholder = "sk-... / sk-ant-... / gsk_... / AIza...",
     modelLabel = "النموذج (Model)",
     userAgentLabel = "ترويسة User-Agent",
     savedLocally = "تم الحفظ محلياً",
@@ -232,7 +258,20 @@ val ArabicStrings = AppStrings(
     maxStepsReachedTitle = { max -> "تم بلوغ الحد الأقصى للخطوات ($max)" },
     maxStepsReachedBody = { max -> "توقف الوكيل بعد تنفيذ $max خطوة. يمكنك زيادة الحد الأقصى من الإعدادات." },
     stepCounterLabel = { step, max -> "الخطوة $step/$max" },
-    toggleLanguageDesc = "تبديل اللغة"
+    toggleLanguageDesc = "تبديل اللغة",
+    verifyKeyAndModels = "تحقق وجلب النماذج",
+    verifyingKeyLabel = "جارٍ التحقق…",
+    detectedKeyFormat = { provider -> "صيغة المفتاح تطابق: $provider" },
+    availableModelsLabel = { count -> "النماذج المتاحة ($count)" },
+    filterModelsPlaceholder = "تصفية النماذج…",
+    contextWindowLabel = { tokens -> "سياق ${tokens / 1000}K" },
+    noModelsDiscoveredHint = "أدخل مفتاح API واضغط تحقق لجلب النماذج المتاحة فعلياً من المزوّد.",
+    firebaseModeActiveHint = "يعمل عبر Gemini 4 Carbon بوضع التفكير العالي دون الحاجة لمفتاح API.",
+    tokenUsageSummary = { input, output -> "$input إدخال · $output إخراج" },
+    rateLimitRemaining = { remaining -> "$remaining طلب متبقٍ" },
+    truncatedOutputNotice = "توقّف الرد عند الحد الأقصى لتوكنز النموذج.",
+    apiKeyRequiredError = { provider -> "مفتاح API مطلوب لاستخدام $provider." },
+    unknownToolError = { toolName -> "الأداة '$toolName' غير موجودة في قائمة tools/list من Godot MCP." }
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {

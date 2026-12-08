@@ -1,0 +1,407 @@
+package com.example.network
+
+import com.example.model.AgentSettings
+import com.example.model.DiscoveredModel
+import com.example.model.LlmProviderPreset
+import com.example.model.McpTool
+import com.example.model.RateLimitInfo
+import com.example.model.TokenUsage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class AnthropicToolUse(
+    val id: String,
+    val name: String,
+    val argumentsJson: String
+)
+
+data class AnthropicToolResultItem(
+    val toolUseId: String,
+    val content: String,
+    val isError: Boolean
+)
+
+sealed interface AnthropicMessage {
+    data class UserText(val text: String) : AnthropicMessage
+    data class AssistantTurn(
+        val text: String?,
+        val toolUses: List<AnthropicToolUse> = emptyList()
+    ) : AnthropicMessage
+
+    data class UserToolResults(val results: List<AnthropicToolResultItem>) : AnthropicMessage
+}
+
+data class AnthropicChatTurnResult(
+    val assistantText: String,
+    val reasoningText: String?,
+    val toolUses: List<AnthropicToolUse>,
+    val stopReason: String?,
+    val usage: TokenUsage?,
+    val rateLimit: RateLimitInfo?
+)
+
+class AnthropicLlmClient(
+    private val client: OkHttpClient = HttpClients.sharedClient
+) {
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    suspend fun fetchModels(
+        baseUrl: String,
+        apiKey: String,
+        userAgent: String
+    ): OpenAiLlmClient.ModelsFetchOutcome = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            throw LlmApiException("Anthropic API key is required.")
+        }
+        val modelsUrl = resolveModelsUrl(baseUrl)
+        try {
+            val request = Request.Builder()
+                .url(modelsUrl)
+                .get()
+                .header("x-api-key", cleanKey)
+                .header("anthropic-version", ANTHROPIC_API_VERSION)
+                .header("User-Agent", userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
+                .header("Accept", "application/json")
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                val rateLimit = parseAnthropicRateLimit(response)
+                when {
+                    response.isSuccessful -> {
+                        val models = parseAnthropicModels(body)
+                        OpenAiLlmClient.ModelsFetchOutcome(
+                            models = models,
+                            rateLimit = rateLimit,
+                            modelsListSupported = true
+                        )
+                    }
+                    response.code == 401 || response.code == 403 ->
+                        throw LlmApiException("Anthropic authentication failed (HTTP ${response.code}).")
+                    response.code == 404 || response.code == 405 ->
+                        OpenAiLlmClient.ModelsFetchOutcome(
+                            models = emptyList(),
+                            rateLimit = rateLimit,
+                            modelsListSupported = false
+                        )
+                    response.code == 429 -> {
+                        val retryAfter = response.header("retry-after")
+                        val hint = retryAfter?.let { " Retry after ${it}s." }.orEmpty()
+                        throw LlmApiException("Anthropic rate limit exceeded (HTTP 429).$hint")
+                    }
+                    else -> {
+                        val errMsg = extractAnthropicError(body) ?: response.message
+                        throw LlmApiException("Anthropic HTTP ${response.code}: $errMsg")
+                    }
+                }
+            }
+        } catch (e: LlmApiException) {
+            throw e
+        } catch (e: Exception) {
+            throw LlmApiException(HttpClients.friendlyNetworkError(modelsUrl, e), e)
+        }
+    }
+
+    suspend fun testConnection(settings: AgentSettings): String = withContext(Dispatchers.IO) {
+        val outcome = fetchModels(
+            baseUrl = settings.llmBaseUrl.ifBlank { LlmProviderPreset.ANTHROPIC.defaultBaseUrl },
+            apiKey = settings.apiKey,
+            userAgent = settings.userAgent
+        )
+        if (outcome.modelsListSupported) {
+            "Connected (${outcome.models.size} Anthropic models)"
+        } else {
+            "Anthropic endpoint reachable"
+        }
+    }
+
+    suspend fun createMessageTurn(
+        settings: AgentSettings,
+        systemPrompt: String,
+        messages: List<AnthropicMessage>,
+        tools: List<McpTool>,
+        maxTokens: Int = DEFAULT_MAX_TOKENS
+    ): AnthropicChatTurnResult = withContext(Dispatchers.IO) {
+        val cleanKey = settings.apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            throw LlmApiException("Anthropic API key is required.")
+        }
+        val endpoint = resolveMessagesUrl(settings.llmBaseUrl)
+        val payload = JSONObject().apply {
+            put("model", settings.modelName.trim().ifBlank { LlmProviderPreset.ANTHROPIC.defaultModel })
+            put("max_tokens", maxTokens)
+            if (systemPrompt.isNotBlank()) {
+                put("system", systemPrompt)
+            }
+            put("messages", buildMessagesArray(messages))
+            if (tools.isNotEmpty()) {
+                put("tools", buildToolsArray(tools))
+            }
+        }
+
+        val (rawBody, rateLimit) = try {
+            val request = Request.Builder()
+                .url(endpoint)
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .header("x-api-key", cleanKey)
+                .header("anthropic-version", ANTHROPIC_API_VERSION)
+                .header("User-Agent", settings.userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                val rateInfo = parseAnthropicRateLimit(response)
+                if (!response.isSuccessful) {
+                    val retryAfter = response.header("retry-after")?.let { " (Retry-After: ${it}s)" }.orEmpty()
+                    val detail = extractAnthropicError(text) ?: text.take(400).ifBlank { response.message }
+                    throw LlmApiException("Anthropic HTTP ${response.code}$retryAfter: $detail")
+                }
+                text to rateInfo
+            }
+        } catch (e: LlmApiException) {
+            throw e
+        } catch (e: Exception) {
+            throw LlmApiException(HttpClients.friendlyNetworkError(endpoint, e), e)
+        }
+
+        parseMessagesResponse(rawBody, rateLimit)
+    }
+
+    private fun buildMessagesArray(messages: List<AnthropicMessage>): JSONArray {
+        val array = JSONArray()
+        for (msg in messages) {
+            val obj = JSONObject()
+            when (msg) {
+                is AnthropicMessage.UserText -> {
+                    obj.put("role", "user")
+                    obj.put("content", msg.text)
+                }
+                is AnthropicMessage.AssistantTurn -> {
+                    obj.put("role", "assistant")
+                    val blocks = JSONArray()
+                    if (!msg.text.isNullOrBlank()) {
+                        blocks.put(
+                            JSONObject().apply {
+                                put("type", "text")
+                                put("text", msg.text)
+                            }
+                        )
+                    }
+                    for (toolUse in msg.toolUses) {
+                        val inputObj = runCatching { JSONObject(toolUse.argumentsJson) }.getOrElse { JSONObject() }
+                        blocks.put(
+                            JSONObject().apply {
+                                put("type", "tool_use")
+                                put("id", toolUse.id)
+                                put("name", toolUse.name)
+                                put("input", inputObj)
+                            }
+                        )
+                    }
+                    obj.put("content", blocks)
+                }
+                is AnthropicMessage.UserToolResults -> {
+                    obj.put("role", "user")
+                    val blocks = JSONArray()
+                    for (item in msg.results) {
+                        blocks.put(
+                            JSONObject().apply {
+                                put("type", "tool_result")
+                                put("tool_use_id", item.toolUseId)
+                                put("content", item.content)
+                                if (item.isError) {
+                                    put("is_error", true)
+                                }
+                            }
+                        )
+                    }
+                    obj.put("content", blocks)
+                }
+            }
+            array.put(obj)
+        }
+        return array
+    }
+
+    private fun buildToolsArray(tools: List<McpTool>): JSONArray {
+        val array = JSONArray()
+        for (tool in tools) {
+            val schema = runCatching { JSONObject(tool.inputSchemaJson) }.getOrElse {
+                JSONObject().apply {
+                    put("type", "object")
+                    put("properties", JSONObject())
+                }
+            }
+            array.put(
+                JSONObject().apply {
+                    put("name", tool.name)
+                    if (tool.description.isNotBlank()) {
+                        put("description", tool.description)
+                    }
+                    put("input_schema", schema)
+                }
+            )
+        }
+        return array
+    }
+
+    private fun parseMessagesResponse(rawBody: String, rateLimit: RateLimitInfo?): AnthropicChatTurnResult {
+        val root = try {
+            JSONObject(rawBody)
+        } catch (e: Exception) {
+            throw LlmApiException("Failed to parse Anthropic JSON response: ${e.localizedMessage}", e)
+        }
+
+        if (root.optString("type") == "error" || (root.has("error") && !root.isNull("error"))) {
+            val detail = extractAnthropicError(rawBody) ?: root.optString("error")
+            throw LlmApiException("Anthropic API error: $detail")
+        }
+
+        val textParts = mutableListOf<String>()
+        val reasoningParts = mutableListOf<String>()
+        val toolUses = mutableListOf<AnthropicToolUse>()
+
+        val contentArr = root.optJSONArray("content")
+        if (contentArr != null) {
+            for (i in 0 until contentArr.length()) {
+                val block = contentArr.optJSONObject(i) ?: continue
+                when (block.optString("type")) {
+                    "text" -> {
+                        val t = block.optString("text", "")
+                        if (t.isNotEmpty()) textParts.add(t)
+                    }
+                    "thinking" -> {
+                        val t = block.optString("thinking", "")
+                        if (t.isNotEmpty()) reasoningParts.add(t)
+                    }
+                    "tool_use" -> {
+                        val id = block.optString("id", "toolu_$i")
+                        val name = block.optString("name").trim()
+                        if (name.isNotEmpty()) {
+                            val inputObj = block.optJSONObject("input") ?: JSONObject()
+                            toolUses.add(
+                                AnthropicToolUse(
+                                    id = id,
+                                    name = name,
+                                    argumentsJson = inputObj.toString()
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val stopReason = root.optString("stop_reason", "").takeIf { it.isNotBlank() }
+        val usageObj = root.optJSONObject("usage")
+        val usage = usageObj?.let {
+            val input = it.optInt("input_tokens", 0)
+            val output = it.optInt("output_tokens", 0)
+            TokenUsage(
+                inputTokens = input,
+                outputTokens = output,
+                totalTokens = input + output
+            )
+        }
+
+        return AnthropicChatTurnResult(
+            assistantText = textParts.joinToString("\n").trim(),
+            reasoningText = reasoningParts.joinToString("\n").trim().ifBlank { null },
+            toolUses = toolUses,
+            stopReason = stopReason,
+            usage = usage,
+            rateLimit = rateLimit
+        )
+    }
+
+    private fun parseAnthropicModels(body: String): List<DiscoveredModel> {
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val data = root.optJSONArray("data") ?: return emptyList()
+        val list = mutableListOf<DiscoveredModel>()
+        for (i in 0 until data.length()) {
+            val item = data.optJSONObject(i) ?: continue
+            val id = item.optString("id").trim()
+            if (id.isEmpty()) continue
+            val displayName = item.optString("display_name").trim().ifBlank { id }
+            val ctx = listOf(
+                item.optInt("max_input_tokens", 0),
+                item.optInt("context_window", 0),
+                item.optInt("input_token_limit", 0)
+            ).firstOrNull { it > 0 }
+            list.add(
+                DiscoveredModel(
+                    id = id,
+                    displayName = displayName,
+                    contextWindowTokens = ctx,
+                    ownedBy = "anthropic"
+                )
+            )
+        }
+        return list.distinctBy { it.id }
+    }
+
+    private fun parseAnthropicRateLimit(response: okhttp3.Response): RateLimitInfo? {
+        val remReq = response.header("anthropic-ratelimit-requests-remaining")?.toIntOrNull()
+        val remTok = response.header("anthropic-ratelimit-tokens-remaining")?.toIntOrNull()
+        val reset = response.header("anthropic-ratelimit-requests-reset")
+            ?: response.header("retry-after")
+        if (remReq == null && remTok == null && reset == null) return null
+        return RateLimitInfo(
+            remainingRequests = remReq,
+            remainingTokens = remTok,
+            resetWindow = reset
+        )
+    }
+
+    private fun extractAnthropicError(body: String): String? {
+        return try {
+            val root = JSONObject(body)
+            val errObj = root.optJSONObject("error")
+            errObj?.optString("message")?.takeIf { it.isNotBlank() }
+                ?: root.optString("message").takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun resolveMessagesUrl(baseUrl: String): String {
+        val clean = normalizeBase(baseUrl)
+        return when {
+            clean.endsWith("/messages") -> clean
+            clean.endsWith("/models") -> clean.removeSuffix("/models") + "/messages"
+            else -> "$clean/messages"
+        }
+    }
+
+    internal fun resolveModelsUrl(baseUrl: String): String {
+        val clean = normalizeBase(baseUrl)
+        return when {
+            clean.endsWith("/models") -> clean
+            clean.endsWith("/messages") -> clean.removeSuffix("/messages") + "/models"
+            else -> "$clean/models"
+        }
+    }
+
+    private fun normalizeBase(raw: String): String {
+        val trimmed = raw.trim().ifBlank { LlmProviderPreset.ANTHROPIC.defaultBaseUrl }.trimEnd('/')
+        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+    }
+
+    companion object {
+        const val ANTHROPIC_API_VERSION = "2023-06-01"
+        const val DEFAULT_MAX_TOKENS = 8192
+    }
+}

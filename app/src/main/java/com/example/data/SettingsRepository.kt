@@ -9,8 +9,9 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AgentSettings
+import com.example.model.ApiProtocol
 import com.example.model.AppLanguage
-import com.example.model.LlmProviderType
+import com.example.model.LlmProviderPreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -24,7 +25,8 @@ class SettingsRepository(private val context: Context) {
 
     private object Keys {
         val MCP_URL = stringPreferencesKey("mcp_url")
-        val PROVIDER_TYPE = stringPreferencesKey("provider_type")
+        val PROVIDER_PRESET_ID = stringPreferencesKey("provider_preset_id")
+        val LEGACY_PROVIDER_TYPE = stringPreferencesKey("provider_type")
         val LLM_BASE_URL = stringPreferencesKey("llm_base_url")
         val API_KEY = stringPreferencesKey("api_key")
         val MODEL_NAME = stringPreferencesKey("model_name")
@@ -42,21 +44,35 @@ class SettingsRepository(private val context: Context) {
             }
         }
         .map { prefs ->
-            val providerName = prefs[Keys.PROVIDER_TYPE]
-            val provider = LlmProviderType.entries.firstOrNull { it.name == providerName }
-                ?: LlmProviderType.OPENAI_COMPATIBLE
+            val presetId = prefs[Keys.PROVIDER_PRESET_ID]
+            val legacyProviderType = prefs[Keys.LEGACY_PROVIDER_TYPE]
+            val preset = when {
+                presetId != null -> LlmProviderPreset.fromId(presetId)
+                legacyProviderType == "GEMINI_HIGH_THINKING" -> LlmProviderPreset.GEMINI_HIGH_THINKING
+                else -> LlmProviderPreset.OPENAI
+            }
+
             val langCode = prefs[Keys.LANGUAGE]
             val language = AppLanguage.entries.firstOrNull { it.code == langCode }
                 ?: AppLanguage.ENGLISH
+
+            val storedBaseUrl = prefs[Keys.LLM_BASE_URL].orEmpty()
+            val resolvedBaseUrl = if (preset.protocol == ApiProtocol.GEMINI_HIGH_THINKING) {
+                storedBaseUrl
+            } else {
+                storedBaseUrl.ifBlank { preset.defaultBaseUrl }
+            }
+
+            val resolvedModel = prefs[Keys.MODEL_NAME]?.ifBlank { preset.defaultModel }
+                ?: preset.defaultModel
+
             AgentSettings(
                 mcpUrl = prefs[Keys.MCP_URL]?.ifBlank { AgentSettings.DEFAULT_MCP_URL }
                     ?: AgentSettings.DEFAULT_MCP_URL,
-                providerType = provider,
-                llmBaseUrl = prefs[Keys.LLM_BASE_URL]?.ifBlank { AgentSettings.DEFAULT_LLM_BASE_URL }
-                    ?: AgentSettings.DEFAULT_LLM_BASE_URL,
+                providerPreset = preset,
+                llmBaseUrl = resolvedBaseUrl,
                 apiKey = prefs[Keys.API_KEY] ?: "",
-                modelName = prefs[Keys.MODEL_NAME]?.ifBlank { AgentSettings.DEFAULT_MODEL_NAME }
-                    ?: AgentSettings.DEFAULT_MODEL_NAME,
+                modelName = resolvedModel,
                 userAgent = prefs[Keys.USER_AGENT]?.ifBlank { AgentSettings.DEFAULT_USER_AGENT }
                     ?: AgentSettings.DEFAULT_USER_AGENT,
                 maxSteps = (prefs[Keys.MAX_STEPS] ?: AgentSettings.DEFAULT_MAX_STEPS)
@@ -66,12 +82,19 @@ class SettingsRepository(private val context: Context) {
         }
 
     suspend fun saveSettings(settings: AgentSettings) {
+        val preset = settings.providerPreset
+        val cleanBaseUrl = settings.llmBaseUrl.trim().let { url ->
+            if (preset.protocol == ApiProtocol.GEMINI_HIGH_THINKING) url
+            else url.ifBlank { preset.defaultBaseUrl }
+        }
+        val cleanModel = settings.modelName.trim().ifBlank { preset.defaultModel }
+
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.MCP_URL] = settings.mcpUrl.trim().ifBlank { AgentSettings.DEFAULT_MCP_URL }
-            prefs[Keys.PROVIDER_TYPE] = settings.providerType.name
-            prefs[Keys.LLM_BASE_URL] = settings.llmBaseUrl.trim().ifBlank { AgentSettings.DEFAULT_LLM_BASE_URL }
+            prefs[Keys.PROVIDER_PRESET_ID] = preset.id
+            prefs[Keys.LLM_BASE_URL] = cleanBaseUrl
             prefs[Keys.API_KEY] = settings.apiKey.trim()
-            prefs[Keys.MODEL_NAME] = settings.modelName.trim().ifBlank { AgentSettings.DEFAULT_MODEL_NAME }
+            prefs[Keys.MODEL_NAME] = cleanModel
             prefs[Keys.USER_AGENT] = settings.userAgent.trim().ifBlank { AgentSettings.DEFAULT_USER_AGENT }
             prefs[Keys.MAX_STEPS] = settings.maxSteps.coerceIn(
                 AgentSettings.MIN_STEPS,
