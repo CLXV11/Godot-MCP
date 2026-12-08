@@ -1,0 +1,6 @@
+{
+  "name": "Godot MCP",
+  "description": "Native Android AI Agent Controller and MCP Bridge for Godot 4 servers and OpenAI-compatible or Gemini LLMs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

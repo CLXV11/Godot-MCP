@@ -1,0 +1,280 @@
+package com.example.network
+
+import com.example.model.McpTool
+import com.example.model.McpToolCallResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
+
+class McpBridgeException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+class McpJsonRpcClient(
+    private val client: OkHttpClient = HttpClients.sharedClient
+) {
+    private val requestIdCounter = AtomicInteger(1)
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    @Volatile
+    private var lastSessionId: String? = null
+
+    @Volatile
+    private var initializedUrl: String? = null
+
+    suspend fun testConnection(mcpUrl: String, userAgent: String): List<McpTool> =
+        listTools(mcpUrl = mcpUrl, userAgent = userAgent)
+
+    suspend fun listTools(mcpUrl: String, userAgent: String): List<McpTool> =
+        withContext(Dispatchers.IO) {
+            val normalizedUrl = normalizeMcpUrl(mcpUrl)
+            val responseJson = try {
+                executeRpcWithInitFallback(
+                    url = normalizedUrl,
+                    userAgent = userAgent,
+                    method = "tools/list",
+                    params = JSONObject()
+                )
+            } catch (e: McpBridgeException) {
+                throw e
+            } catch (e: Exception) {
+                throw McpBridgeException(HttpClients.friendlyNetworkError(normalizedUrl, e), e)
+            }
+
+            val resultObj = responseJson.optJSONObject("result")
+                ?: throw McpBridgeException("MCP tools/list response missing 'result' object.")
+
+            val toolsArray = resultObj.optJSONArray("tools")
+                ?: throw McpBridgeException("MCP tools/list result missing 'tools' array.")
+
+            val tools = ArrayList<McpTool>(toolsArray.length())
+            for (i in 0 until toolsArray.length()) {
+                val item = toolsArray.optJSONObject(i) ?: continue
+                val name = item.optString("name").trim()
+                if (name.isEmpty()) continue
+                val description = item.optString("description", "").trim()
+                val schemaObj = item.optJSONObject("inputSchema") ?: JSONObject().apply {
+                    put("type", "object")
+                    put("properties", JSONObject())
+                }
+                tools.add(
+                    McpTool(
+                        name = name,
+                        description = description,
+                        inputSchemaJson = schemaObj.toString(2)
+                    )
+                )
+            }
+            tools
+        }
+
+    suspend fun callTool(
+        mcpUrl: String,
+        userAgent: String,
+        toolName: String,
+        argumentsJson: String
+    ): McpToolCallResult = withContext(Dispatchers.IO) {
+        val normalizedUrl = normalizeMcpUrl(mcpUrl)
+        val parsedArgs = parseArgumentsObject(argumentsJson)
+        val params = JSONObject().apply {
+            put("name", toolName)
+            put("arguments", parsedArgs)
+        }
+
+        val responseJson = try {
+            executeRpcWithInitFallback(
+                url = normalizedUrl,
+                userAgent = userAgent,
+                method = "tools/call",
+                params = params
+            )
+        } catch (e: McpBridgeException) {
+            throw e
+        } catch (e: Exception) {
+            throw McpBridgeException(HttpClients.friendlyNetworkError(normalizedUrl, e), e)
+        }
+
+        val resultObj = responseJson.optJSONObject("result")
+            ?: throw McpBridgeException("MCP tools/call response missing 'result' object.")
+
+        val isError = resultObj.optBoolean("isError", false)
+        val contentArray = resultObj.optJSONArray("content")
+        val textParts = mutableListOf<String>()
+
+        if (contentArray != null) {
+            for (i in 0 until contentArray.length()) {
+                val part = contentArray.optJSONObject(i) ?: continue
+                val type = part.optString("type")
+                when {
+                    type == "text" && part.has("text") -> textParts.add(part.optString("text"))
+                    part.has("text") -> textParts.add(part.optString("text"))
+                    else -> textParts.add(part.toString(2))
+                }
+            }
+        }
+
+        val contentText = if (textParts.isNotEmpty()) {
+            textParts.joinToString("\n")
+        } else {
+            resultObj.toString(2)
+        }
+
+        McpToolCallResult(
+            toolName = toolName,
+            isError = isError,
+            rawJson = resultObj.toString(2),
+            contentText = contentText
+        )
+    }
+
+    private fun executeRpcWithInitFallback(
+        url: String,
+        userAgent: String,
+        method: String,
+        params: JSONObject
+    ): JSONObject {
+        return try {
+            executeSingleRpc(url, userAgent, method, params)
+        } catch (e: McpBridgeException) {
+            val msg = e.message.orEmpty().lowercase()
+            val needsInit = initializedUrl != url && (
+                "not initialized" in msg ||
+                    "session" in msg ||
+                    "initialize" in msg ||
+                    "400" in msg
+                )
+            if (needsInit) {
+                initializeSession(url, userAgent)
+                executeSingleRpc(url, userAgent, method, params)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun initializeSession(url: String, userAgent: String) {
+        val initParams = JSONObject().apply {
+            put("protocolVersion", "2024-11-05")
+            put("capabilities", JSONObject())
+            put(
+                "clientInfo",
+                JSONObject().apply {
+                    put("name", "GodotMCP-Android")
+                    put("version", "1.0.0")
+                }
+            )
+        }
+        executeSingleRpc(url, userAgent, "initialize", initParams)
+        initializedUrl = url
+        runCatching {
+            val notifyBody = JSONObject().apply {
+                put("jsonrpc", "2.0")
+                put("method", "notifications/initialized")
+            }
+            val requestBuilder = Request.Builder()
+                .url(url)
+                .post(notifyBody.toString().toRequestBody(jsonMediaType))
+                .header("Accept", "application/json, text/event-stream")
+                .header("User-Agent", userAgent.ifBlank { "GodotMCP-Android/1.0" })
+            lastSessionId?.let { requestBuilder.header("Mcp-Session-Id", it) }
+            client.newCall(requestBuilder.build()).execute().close()
+        }
+    }
+
+    private fun executeSingleRpc(
+        url: String,
+        userAgent: String,
+        method: String,
+        params: JSONObject
+    ): JSONObject {
+        val rpcId = requestIdCounter.getAndIncrement()
+        val payload = JSONObject().apply {
+            put("jsonrpc", "2.0")
+            put("id", rpcId)
+            put("method", method)
+            put("params", params)
+        }
+
+        val requestBuilder = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("User-Agent", userAgent.ifBlank { "GodotMCP-Android/1.0" })
+
+        lastSessionId?.let { sessionId ->
+            requestBuilder.header("Mcp-Session-Id", sessionId)
+        }
+
+        client.newCall(requestBuilder.build()).execute().use { response ->
+            response.header("Mcp-Session-Id")?.takeIf { it.isNotBlank() }?.let {
+                lastSessionId = it
+            }
+
+            val rawBody = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val snippet = rawBody.take(400).ifBlank { response.message }
+                throw McpBridgeException("MCP HTTP ${response.code}: $snippet")
+            }
+
+            if (rawBody.isBlank()) {
+                throw McpBridgeException("MCP server returned an empty response for $method.")
+            }
+
+            val jsonPayload = extractJsonFromBody(rawBody)
+                ?: throw McpBridgeException("Invalid JSON-RPC response from MCP server: ${rawBody.take(240)}")
+
+            val parsed = try {
+                JSONObject(jsonPayload)
+            } catch (e: Exception) {
+                throw McpBridgeException("Failed to parse MCP JSON: ${e.localizedMessage}", e)
+            }
+
+            if (parsed.has("error") && !parsed.isNull("error")) {
+                val errObj = parsed.optJSONObject("error")
+                val code = errObj?.optInt("code", -1) ?: -1
+                val errMsg = errObj?.optString("message") ?: parsed.optString("error")
+                throw McpBridgeException("JSON-RPC error ($code): $errMsg")
+            }
+
+            return parsed
+        }
+    }
+
+    private fun extractJsonFromBody(rawBody: String): String? {
+        val trimmed = rawBody.trim()
+        if (trimmed.startsWith("{")) return trimmed
+
+        // Support Streamable HTTP / SSE format ("data: {...}")
+        val dataLines = trimmed.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("data:") }
+            .map { it.removePrefix("data:").trim() }
+            .filter { it.startsWith("{") }
+            .toList()
+
+        return dataLines.lastOrNull()
+    }
+
+    private fun parseArgumentsObject(argumentsJson: String): JSONObject {
+        val trimmed = argumentsJson.trim()
+        if (trimmed.isEmpty()) return JSONObject()
+        return try {
+            JSONObject(trimmed)
+        } catch (e: Exception) {
+            throw McpBridgeException("Invalid tool arguments JSON: ${e.localizedMessage}", e)
+        }
+    }
+
+    private fun normalizeMcpUrl(raw: String): String {
+        val trimmed = raw.trim().ifBlank { "http://127.0.0.1:8765" }
+        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            trimmed
+        } else {
+            "http://$trimmed"
+        }
+    }
+}
