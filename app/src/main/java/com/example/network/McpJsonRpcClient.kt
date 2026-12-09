@@ -14,16 +14,16 @@ import java.util.concurrent.atomic.AtomicInteger
 class McpBridgeException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 class McpJsonRpcClient(
-    private val client: OkHttpClient = HttpClients.sharedClient
+    private val clientProvider: () -> OkHttpClient = { HttpClients.sharedClient }
 ) {
+    constructor(client: OkHttpClient) : this({ client })
+
+    private val client: OkHttpClient by lazy { clientProvider() }
     private val requestIdCounter = AtomicInteger(1)
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     @Volatile
     private var lastSessionId: String? = null
-
-    @Volatile
-    private var initializedUrl: String? = null
 
     suspend fun testConnection(mcpUrl: String, userAgent: String): List<McpTool> =
         listTools(mcpUrl = mcpUrl, userAgent = userAgent)
@@ -140,13 +140,13 @@ class McpJsonRpcClient(
             executeSingleRpc(url, userAgent, method, params)
         } catch (e: McpBridgeException) {
             val msg = e.message.orEmpty().lowercase()
-            val needsInit = initializedUrl != url && (
-                "not initialized" in msg ||
-                    "session" in msg ||
-                    "initialize" in msg ||
-                    "400" in msg
-                )
+            val needsInit = "not initialized" in msg ||
+                "session" in msg ||
+                "initialize" in msg ||
+                "400" in msg ||
+                "404" in msg
             if (needsInit) {
+                lastSessionId = null
                 initializeSession(url, userAgent)
                 executeSingleRpc(url, userAgent, method, params)
             } else {
@@ -168,7 +168,6 @@ class McpJsonRpcClient(
             )
         }
         executeSingleRpc(url, userAgent, "initialize", initParams)
-        initializedUrl = url
         runCatching {
             val notifyBody = JSONObject().apply {
                 put("jsonrpc", "2.0")

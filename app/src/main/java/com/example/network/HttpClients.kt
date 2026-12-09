@@ -1,14 +1,25 @@
 package com.example.network
 
+import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToLong
 
 object HttpClients {
+    private const val MAX_RATE_LIMIT_RETRIES = 3
+    private const val MIN_RETRY_DELAY_MS = 500L
+    private const val MAX_RETRY_DELAY_MS = 30_000L
+
+    private val retryInSecondsRegex = Regex("""retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*s""", RegexOption.IGNORE_CASE)
+    private val jsonRetryDelayRegex = Regex(""""retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"""", RegexOption.IGNORE_CASE)
+
     val sharedClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -16,6 +27,70 @@ object HttpClients {
             .writeTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
+    }
+
+    /**
+     * Executes an HTTP request with automatic cancellable backoff retries on HTTP 429.
+     * Returns HTTP code, response body, and extracted response headers without leaking Response handles.
+     */
+    suspend fun executeWithRateLimitRetry(
+        client: OkHttpClient,
+        requestBuilder: () -> Request,
+        onRateLimitHeaders: (Response) -> Unit = {}
+    ): HttpCallResult {
+        var attempt = 0
+        while (true) {
+            val request = requestBuilder()
+            val response = client.newCall(request).execute()
+            val code = response.code
+            val message = response.message
+            val retryAfterHeader = response.header("retry-after")
+            val bodyText = response.use { res ->
+                onRateLimitHeaders(res)
+                res.body?.string().orEmpty()
+            }
+
+            if (code == 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
+                val waitMs = parseRetryDelayMs(retryAfterHeader, bodyText, attempt)
+                delay(waitMs)
+                attempt++
+                continue
+            }
+
+            return HttpCallResult(
+                code = code,
+                message = message,
+                body = bodyText,
+                retryAfterHeader = retryAfterHeader
+            )
+        }
+    }
+
+    internal fun parseRetryDelayMs(
+        retryAfterHeader: String?,
+        body: String,
+        attempt: Int
+    ): Long {
+        val headerSeconds = retryAfterHeader?.trim()?.toDoubleOrNull()
+        if (headerSeconds != null && headerSeconds > 0.0) {
+            return (headerSeconds * 1000.0).roundToLong()
+                .coerceIn(MIN_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS)
+        }
+
+        val jsonDelaySeconds = jsonRetryDelayRegex.find(body)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        if (jsonDelaySeconds != null && jsonDelaySeconds > 0.0) {
+            return (jsonDelaySeconds * 1000.0).roundToLong()
+                .coerceIn(MIN_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS)
+        }
+
+        val textDelaySeconds = retryInSecondsRegex.find(body)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        if (textDelaySeconds != null && textDelaySeconds > 0.0) {
+            return (textDelaySeconds * 1000.0).roundToLong()
+                .coerceIn(MIN_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS)
+        }
+
+        val backoff = 2_000L shl attempt.coerceIn(0, 3)
+        return backoff.coerceIn(MIN_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS)
     }
 
     fun prettyJson(raw: String): String {
@@ -43,4 +118,13 @@ object HttpClients {
             else -> error.localizedMessage ?: "Unexpected network error communicating with $endpoint."
         }
     }
+}
+
+data class HttpCallResult(
+    val code: Int,
+    val message: String,
+    val body: String,
+    val retryAfterHeader: String?
+) {
+    val isSuccessful: Boolean get() = code in 200..299
 }

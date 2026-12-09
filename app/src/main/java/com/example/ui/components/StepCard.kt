@@ -449,7 +449,11 @@ fun CodePayloadSection(
 
 @Composable
 private fun DurationText(durationMs: Long) {
-    val formatted = if (durationMs < 1000) "${durationMs}ms" else String.format("%.1fs", durationMs / 1000.0)
+    val formatted = if (durationMs < 1000) {
+        "${durationMs}ms"
+    } else {
+        String.format(java.util.Locale.US, "%.1fs", durationMs / 1000.0)
+    }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Text(
             text = formatted,

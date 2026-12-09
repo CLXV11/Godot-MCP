@@ -762,7 +762,8 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             messages.add(
                 OpenAiMessage.Assistant(
                     content = turnResult.assistantText.ifBlank { null },
-                    toolCalls = turnResult.toolCalls
+                    toolCalls = turnResult.toolCalls,
+                    extraContentJson = turnResult.extraContentJson
                 )
             )
 
@@ -956,6 +957,7 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
         val maxSteps = settings.maxSteps.coerceIn(AgentSettings.MIN_STEPS, AgentSettings.MAX_STEPS_LIMIT)
         for (step in 1..maxSteps) {
+            trimGeminiHistoryIfNeeded(history)
             _uiState.update {
                 it.copy(
                     currentStepIndex = step,
@@ -1205,6 +1207,16 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             messages.removeAt(1)
             if (messages.size > 1 && messages[1] is AnthropicMessage.UserToolResults) {
                 messages.removeAt(1)
+            }
+        }
+    }
+
+    private fun trimGeminiHistoryIfNeeded(history: MutableList<Content>) {
+        // Keep initial (user, model) pair + most recent 14 pairs (max 32 Content items)
+        while (history.size > 32) {
+            history.removeAt(2)
+            if (history.size > 2) {
+                history.removeAt(2)
             }
         }
     }

@@ -23,7 +23,8 @@ class LlmApiException(message: String, cause: Throwable? = null) : Exception(mes
 data class OpenAiToolCall(
     val id: String,
     val name: String,
-    val argumentsJson: String
+    val argumentsJson: String,
+    val rawToolCallJson: String? = null
 )
 
 data class OpenAiChatTurnResult(
@@ -32,7 +33,8 @@ data class OpenAiChatTurnResult(
     val toolCalls: List<OpenAiToolCall>,
     val finishReason: String?,
     val usage: TokenUsage? = null,
-    val rateLimit: RateLimitInfo? = null
+    val rateLimit: RateLimitInfo? = null,
+    val extraContentJson: String? = null
 )
 
 sealed interface OpenAiMessage {
@@ -40,7 +42,8 @@ sealed interface OpenAiMessage {
     data class User(val content: String) : OpenAiMessage
     data class Assistant(
         val content: String?,
-        val toolCalls: List<OpenAiToolCall> = emptyList()
+        val toolCalls: List<OpenAiToolCall> = emptyList(),
+        val extraContentJson: String? = null
     ) : OpenAiMessage
 
     data class ToolResult(
@@ -51,8 +54,11 @@ sealed interface OpenAiMessage {
 }
 
 class OpenAiLlmClient(
-    private val client: OkHttpClient = HttpClients.sharedClient
+    private val clientProvider: () -> OkHttpClient = { HttpClients.sharedClient }
 ) {
+    constructor(client: OkHttpClient) : this({ client })
+
+    private val client: OkHttpClient by lazy { clientProvider() }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     data class ModelsFetchOutcome(
@@ -68,45 +74,50 @@ class OpenAiLlmClient(
     ): ModelsFetchOutcome = withContext(Dispatchers.IO) {
         val modelsUrl = resolveModelsUrl(baseUrl)
         try {
-            val requestBuilder = Request.Builder()
-                .url(modelsUrl)
-                .get()
-                .header("User-Agent", userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
-                .header("Accept", "application/json")
+            var latestRateLimit: RateLimitInfo? = null
+            val result = HttpClients.executeWithRateLimitRetry(
+                client = client,
+                requestBuilder = {
+                    val requestBuilder = Request.Builder()
+                        .url(modelsUrl)
+                        .get()
+                        .header("User-Agent", userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
+                        .header("Accept", "application/json")
 
-            if (apiKey.isNotBlank()) {
-                requestBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
-            }
+                    if (apiKey.isNotBlank()) {
+                        requestBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+                    }
+                    requestBuilder.build()
+                },
+                onRateLimitHeaders = { response ->
+                    latestRateLimit = parseOpenAiRateLimit(response) ?: latestRateLimit
+                }
+            )
 
-            client.newCall(requestBuilder.build()).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                val rateLimit = parseOpenAiRateLimit(response)
-                when {
-                    response.isSuccessful -> {
-                        val models = parseModelsResponse(body)
-                        ModelsFetchOutcome(
-                            models = models,
-                            rateLimit = rateLimit,
-                            modelsListSupported = true
-                        )
-                    }
-                    response.code == 401 || response.code == 403 ->
-                        throw LlmApiException("Authentication failed (HTTP ${response.code}). Verify your API key.")
-                    response.code == 404 || response.code == 405 ->
-                        ModelsFetchOutcome(
-                            models = emptyList(),
-                            rateLimit = rateLimit,
-                            modelsListSupported = false
-                        )
-                    response.code == 429 -> {
-                        val retryAfter = response.header("retry-after")
-                        val hint = retryAfter?.let { " Retry after ${it}s." }.orEmpty()
-                        throw LlmApiException("Rate limit exceeded (HTTP 429).$hint")
-                    }
-                    else -> {
-                        val errMsg = extractApiError(body) ?: response.message
-                        throw LlmApiException("HTTP ${response.code}: $errMsg")
-                    }
+            when {
+                result.isSuccessful -> {
+                    val models = parseModelsResponse(result.body)
+                    ModelsFetchOutcome(
+                        models = models,
+                        rateLimit = latestRateLimit,
+                        modelsListSupported = true
+                    )
+                }
+                result.code == 401 || result.code == 403 ->
+                    throw LlmApiException("Authentication failed (HTTP ${result.code}). Verify your API key.")
+                result.code == 404 || result.code == 405 ->
+                    ModelsFetchOutcome(
+                        models = emptyList(),
+                        rateLimit = latestRateLimit,
+                        modelsListSupported = false
+                    )
+                result.code == 429 -> {
+                    val hint = result.retryAfterHeader?.let { " Retry after ${it}s." }.orEmpty()
+                    throw LlmApiException("Rate limit exceeded (HTTP 429).$hint")
+                }
+                else -> {
+                    val errMsg = extractApiError(result.body) ?: result.message
+                    throw LlmApiException("HTTP ${result.code}: $errMsg")
                 }
             }
         } catch (e: LlmApiException) {
@@ -130,7 +141,6 @@ class OpenAiLlmClient(
         val cleanKey = apiKey.trim()
         val cleanBase = customBaseUrl.trim()
 
-        // Local/custom endpoint without API key (e.g. Ollama, LM Studio, vLLM)
         if (cleanKey.isEmpty()) {
             if (preferredPreset == LlmProviderPreset.CUSTOM || !preferredPreset.requiresApiKey) {
                 val targetUrl = cleanBase.ifBlank { preferredPreset.defaultBaseUrl }
@@ -174,8 +184,6 @@ class OpenAiLlmClient(
             )
         }
 
-        // If user explicitly chose CUSTOM with a custom URL and no exact prefix overrides it,
-        // try the custom URL first before falling back to public presets.
         val exactPreset = ApiKeyDetector.detectExactPreset(cleanKey)
         if (preferredPreset == LlmProviderPreset.CUSTOM && exactPreset == null && cleanBase.isNotBlank()) {
             try {
@@ -220,8 +228,6 @@ class OpenAiLlmClient(
                         fetchModels(url, cleanKey, userAgent)
                     }
 
-                    // During multi-provider probing, only accept a provider if /models succeeded
-                    // (or if this is the single explicitly matched/selected custom endpoint).
                     val singleTarget = candidates.size == 1 && url == cleanBase
                     if (outcome.modelsListSupported || singleTarget) {
                         return@withContext KeyVerificationResult(
@@ -284,38 +290,46 @@ class OpenAiLlmClient(
             }
         }
 
-        val (rawBody, rateLimit) = try {
-            val requestBuilder = Request.Builder()
-                .url(endpoint)
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .header("Content-Type", "application/json")
-                .header("Accept", "application/json")
-                .header("User-Agent", settings.userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
+        val payloadJson = payload.toString()
+        var latestRateLimit: RateLimitInfo? = null
 
-            if (settings.apiKey.isNotBlank()) {
-                requestBuilder.header("Authorization", "Bearer ${settings.apiKey.trim()}")
-            }
+        val callResult = try {
+            HttpClients.executeWithRateLimitRetry(
+                client = client,
+                requestBuilder = {
+                    val requestBuilder = Request.Builder()
+                        .url(endpoint)
+                        .post(payloadJson.toRequestBody(jsonMediaType))
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "application/json")
+                        .header("User-Agent", settings.userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
 
-            client.newCall(requestBuilder.build()).execute().use { response ->
-                val text = response.body?.string().orEmpty()
-                val rateInfo = parseOpenAiRateLimit(response)
-                if (!response.isSuccessful) {
-                    val retryAfter = response.header("retry-after")?.let { " (Retry-After: ${it}s)" }.orEmpty()
-                    val detail = extractApiError(text) ?: text.take(400).ifBlank { response.message }
-                    throw LlmApiException("LLM HTTP ${response.code}$retryAfter: $detail")
+                    if (settings.apiKey.isNotBlank()) {
+                        requestBuilder.header("Authorization", "Bearer ${settings.apiKey.trim()}")
+                    }
+                    requestBuilder.build()
+                },
+                onRateLimitHeaders = { response ->
+                    latestRateLimit = parseOpenAiRateLimit(response) ?: latestRateLimit
                 }
-                text to rateInfo
-            }
+            )
         } catch (e: LlmApiException) {
             throw e
         } catch (e: Exception) {
             throw LlmApiException(HttpClients.friendlyNetworkError(endpoint, e), e)
         }
 
-        parseChatCompletionResponse(rawBody, rateLimit)
+        if (!callResult.isSuccessful) {
+            val retryAfter = callResult.retryAfterHeader?.let { " (Retry-After: ${it}s)" }.orEmpty()
+            val detail = extractApiError(callResult.body)
+                ?: callResult.body.take(400).ifBlank { callResult.message }
+            throw LlmApiException("LLM HTTP ${callResult.code}$retryAfter: $detail")
+        }
+
+        parseChatCompletionResponse(callResult.body, latestRateLimit)
     }
 
-    private fun buildMessagesArray(messages: List<OpenAiMessage>): JSONArray {
+    internal fun buildMessagesArray(messages: List<OpenAiMessage>): JSONArray {
         val array = JSONArray()
         for (msg in messages) {
             val obj = JSONObject()
@@ -335,22 +349,15 @@ class OpenAiLlmClient(
                     } else {
                         obj.put("content", JSONObject.NULL)
                     }
+                    if (!msg.extraContentJson.isNullOrBlank()) {
+                        runCatching { JSONObject(msg.extraContentJson) }.getOrNull()?.let { extra ->
+                            obj.put("extra_content", extra)
+                        }
+                    }
                     if (msg.toolCalls.isNotEmpty()) {
                         val callsArr = JSONArray()
                         for (tc in msg.toolCalls) {
-                            callsArr.put(
-                                JSONObject().apply {
-                                    put("id", tc.id)
-                                    put("type", "function")
-                                    put(
-                                        "function",
-                                        JSONObject().apply {
-                                            put("name", tc.name)
-                                            put("arguments", tc.argumentsJson)
-                                        }
-                                    )
-                                }
-                            )
+                            callsArr.put(serializeToolCallPreservingMetadata(tc))
                         }
                         obj.put("tool_calls", callsArr)
                     }
@@ -365,6 +372,37 @@ class OpenAiLlmClient(
             array.put(obj)
         }
         return array
+    }
+
+    internal fun serializeToolCallPreservingMetadata(tc: OpenAiToolCall): JSONObject {
+        val preserved = if (!tc.rawToolCallJson.isNullOrBlank()) {
+            runCatching { JSONObject(tc.rawToolCallJson) }.getOrNull()
+        } else {
+            null
+        }
+        if (preserved != null) {
+            preserved.put("id", tc.id)
+            if (!preserved.has("type") || preserved.isNull("type")) {
+                preserved.put("type", "function")
+            }
+            val existingFn = preserved.optJSONObject("function") ?: JSONObject()
+            existingFn.put("name", tc.name)
+            existingFn.put("arguments", tc.argumentsJson)
+            preserved.put("function", existingFn)
+            return preserved
+        }
+
+        return JSONObject().apply {
+            put("id", tc.id)
+            put("type", "function")
+            put(
+                "function",
+                JSONObject().apply {
+                    put("name", tc.name)
+                    put("arguments", tc.argumentsJson)
+                }
+            )
+        }
     }
 
     private fun buildToolsArray(tools: List<McpTool>): JSONArray {
@@ -444,7 +482,7 @@ class OpenAiLlmClient(
         )
     }
 
-    private fun parseChatCompletionResponse(
+    internal fun parseChatCompletionResponse(
         rawBody: String,
         rateLimit: RateLimitInfo?
     ): OpenAiChatTurnResult {
@@ -478,6 +516,12 @@ class OpenAiLlmClient(
             else -> null
         }
 
+        val messageExtraContent = if (messageObj.has("extra_content") && !messageObj.isNull("extra_content")) {
+            messageObj.optJSONObject("extra_content")?.toString()
+        } else {
+            null
+        }
+
         val toolCalls = mutableListOf<OpenAiToolCall>()
         val toolCallsArr = messageObj.optJSONArray("tool_calls")
         if (toolCallsArr != null) {
@@ -492,7 +536,8 @@ class OpenAiLlmClient(
                     OpenAiToolCall(
                         id = id,
                         name = name,
-                        argumentsJson = rawArgs
+                        argumentsJson = rawArgs,
+                        rawToolCallJson = tcObj.toString()
                     )
                 )
             }
@@ -516,7 +561,8 @@ class OpenAiLlmClient(
             toolCalls = toolCalls,
             finishReason = finishReason,
             usage = usage,
-            rateLimit = rateLimit
+            rateLimit = rateLimit,
+            extraContentJson = messageExtraContent
         )
     }
 

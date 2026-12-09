@@ -273,6 +273,7 @@ class GeminiThinkingClient {
     private suspend fun <T> runWithFallback(
         block: suspend (GenerativeModel) -> T
     ): T {
+        com.example.firebase.awaitAppCheckReady()
         try {
             return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryThinkingModel) }
         } catch (e: TimeoutCancellationException) {

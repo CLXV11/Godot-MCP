@@ -170,4 +170,27 @@ class BridgeNetworkUnitTest {
         )
         assertTrue(timeout.contains("timed out"))
     }
+
+    @Test
+    fun `rate limit retry delay respects retry-after header and body hints`() {
+        assertEquals(3000L, HttpClients.parseRetryDelayMs("3", "", attempt = 0))
+        assertEquals(4500L, HttpClients.parseRetryDelayMs(null, """{"retryDelay":"4.5s"}""", attempt = 0))
+        assertEquals(2500L, HttpClients.parseRetryDelayMs(null, "Rate limited. Please retry in 2.5s.", attempt = 0))
+        assertEquals(2000L, HttpClients.parseRetryDelayMs(null, "", attempt = 0))
+        assertEquals(4000L, HttpClients.parseRetryDelayMs(null, "", attempt = 1))
+        assertEquals(8000L, HttpClients.parseRetryDelayMs(null, "", attempt = 2))
+        assertEquals(30_000L, HttpClients.parseRetryDelayMs("120", "", attempt = 0))
+    }
+
+    @Test
+    fun `openai tool call retains raw provider metadata such as gemini thought signature`() {
+        val raw = """{"id":"call_1","type":"function","function":{"name":"get_scene","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig_xyz"}}}"""
+        val tc = com.example.network.OpenAiToolCall(
+            id = "call_1",
+            name = "get_scene",
+            argumentsJson = "{}",
+            rawToolCallJson = raw
+        )
+        assertTrue(tc.rawToolCallJson?.contains("thought_signature") == true)
+    }
 }

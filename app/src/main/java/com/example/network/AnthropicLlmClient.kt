@@ -47,8 +47,11 @@ data class AnthropicChatTurnResult(
 )
 
 class AnthropicLlmClient(
-    private val client: OkHttpClient = HttpClients.sharedClient
+    private val clientProvider: () -> OkHttpClient = { HttpClients.sharedClient }
 ) {
+    constructor(client: OkHttpClient) : this({ client })
+
+    private val client: OkHttpClient by lazy { clientProvider() }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     suspend fun fetchModels(
@@ -62,44 +65,48 @@ class AnthropicLlmClient(
         }
         val modelsUrl = resolveModelsUrl(baseUrl)
         try {
-            val request = Request.Builder()
-                .url(modelsUrl)
-                .get()
-                .header("x-api-key", cleanKey)
-                .header("anthropic-version", ANTHROPIC_API_VERSION)
-                .header("User-Agent", userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
-                .header("Accept", "application/json")
-                .build()
+            var latestRateLimit: RateLimitInfo? = null
+            val callResult = HttpClients.executeWithRateLimitRetry(
+                client = client,
+                requestBuilder = {
+                    Request.Builder()
+                        .url(modelsUrl)
+                        .get()
+                        .header("x-api-key", cleanKey)
+                        .header("anthropic-version", ANTHROPIC_API_VERSION)
+                        .header("User-Agent", userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
+                        .header("Accept", "application/json")
+                        .build()
+                },
+                onRateLimitHeaders = { response ->
+                    latestRateLimit = parseAnthropicRateLimit(response) ?: latestRateLimit
+                }
+            )
 
-            client.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                val rateLimit = parseAnthropicRateLimit(response)
-                when {
-                    response.isSuccessful -> {
-                        val models = parseAnthropicModels(body)
-                        OpenAiLlmClient.ModelsFetchOutcome(
-                            models = models,
-                            rateLimit = rateLimit,
-                            modelsListSupported = true
-                        )
-                    }
-                    response.code == 401 || response.code == 403 ->
-                        throw LlmApiException("Anthropic authentication failed (HTTP ${response.code}).")
-                    response.code == 404 || response.code == 405 ->
-                        OpenAiLlmClient.ModelsFetchOutcome(
-                            models = emptyList(),
-                            rateLimit = rateLimit,
-                            modelsListSupported = false
-                        )
-                    response.code == 429 -> {
-                        val retryAfter = response.header("retry-after")
-                        val hint = retryAfter?.let { " Retry after ${it}s." }.orEmpty()
-                        throw LlmApiException("Anthropic rate limit exceeded (HTTP 429).$hint")
-                    }
-                    else -> {
-                        val errMsg = extractAnthropicError(body) ?: response.message
-                        throw LlmApiException("Anthropic HTTP ${response.code}: $errMsg")
-                    }
+            when {
+                callResult.isSuccessful -> {
+                    val models = parseAnthropicModels(callResult.body)
+                    OpenAiLlmClient.ModelsFetchOutcome(
+                        models = models,
+                        rateLimit = latestRateLimit,
+                        modelsListSupported = true
+                    )
+                }
+                callResult.code == 401 || callResult.code == 403 ->
+                    throw LlmApiException("Anthropic authentication failed (HTTP ${callResult.code}).")
+                callResult.code == 404 || callResult.code == 405 ->
+                    OpenAiLlmClient.ModelsFetchOutcome(
+                        models = emptyList(),
+                        rateLimit = latestRateLimit,
+                        modelsListSupported = false
+                    )
+                callResult.code == 429 -> {
+                    val hint = callResult.retryAfterHeader?.let { " Retry after ${it}s." }.orEmpty()
+                    throw LlmApiException("Anthropic rate limit exceeded (HTTP 429).$hint")
+                }
+                else -> {
+                    val errMsg = extractAnthropicError(callResult.body) ?: callResult.message
+                    throw LlmApiException("Anthropic HTTP ${callResult.code}: $errMsg")
                 }
             }
         } catch (e: LlmApiException) {
@@ -145,35 +152,41 @@ class AnthropicLlmClient(
                 put("tools", buildToolsArray(tools))
             }
         }
+        val payloadJson = payload.toString()
+        var latestRateLimit: RateLimitInfo? = null
 
-        val (rawBody, rateLimit) = try {
-            val request = Request.Builder()
-                .url(endpoint)
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .header("Content-Type", "application/json")
-                .header("Accept", "application/json")
-                .header("x-api-key", cleanKey)
-                .header("anthropic-version", ANTHROPIC_API_VERSION)
-                .header("User-Agent", settings.userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                val text = response.body?.string().orEmpty()
-                val rateInfo = parseAnthropicRateLimit(response)
-                if (!response.isSuccessful) {
-                    val retryAfter = response.header("retry-after")?.let { " (Retry-After: ${it}s)" }.orEmpty()
-                    val detail = extractAnthropicError(text) ?: text.take(400).ifBlank { response.message }
-                    throw LlmApiException("Anthropic HTTP ${response.code}$retryAfter: $detail")
+        val callResult = try {
+            HttpClients.executeWithRateLimitRetry(
+                client = client,
+                requestBuilder = {
+                    Request.Builder()
+                        .url(endpoint)
+                        .post(payloadJson.toRequestBody(jsonMediaType))
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "application/json")
+                        .header("x-api-key", cleanKey)
+                        .header("anthropic-version", ANTHROPIC_API_VERSION)
+                        .header("User-Agent", settings.userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
+                        .build()
+                },
+                onRateLimitHeaders = { response ->
+                    latestRateLimit = parseAnthropicRateLimit(response) ?: latestRateLimit
                 }
-                text to rateInfo
-            }
+            )
         } catch (e: LlmApiException) {
             throw e
         } catch (e: Exception) {
             throw LlmApiException(HttpClients.friendlyNetworkError(endpoint, e), e)
         }
 
-        parseMessagesResponse(rawBody, rateLimit)
+        if (!callResult.isSuccessful) {
+            val retryAfter = callResult.retryAfterHeader?.let { " (Retry-After: ${it}s)" }.orEmpty()
+            val detail = extractAnthropicError(callResult.body)
+                ?: callResult.body.take(400).ifBlank { callResult.message }
+            throw LlmApiException("Anthropic HTTP ${callResult.code}$retryAfter: $detail")
+        }
+
+        parseMessagesResponse(callResult.body, latestRateLimit)
     }
 
     private fun buildMessagesArray(messages: List<AnthropicMessage>): JSONArray {

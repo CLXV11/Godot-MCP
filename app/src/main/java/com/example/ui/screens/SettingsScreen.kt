@@ -108,7 +108,9 @@ fun SettingsScreen(
     var modelFilter by remember { mutableStateOf("") }
     var showApiKey by remember { mutableStateOf(false) }
     var savedBanner by remember { mutableStateOf(false) }
-    var lastAutoProbedKey by remember { mutableStateOf(state.settings.apiKey.trim()) }
+    var lastAutoProbedKey by remember(state.settings.apiKey) {
+        mutableStateOf(state.settings.apiKey.trim())
+    }
 
     fun currentEditedSettings(): AgentSettings = AgentSettings(
         mcpUrl = mcpUrl,
