@@ -6,6 +6,85 @@ enum class ApiProtocol {
     GEMINI_HIGH_THINKING
 }
 
+enum class ReasoningEffort(val id: String, val apiValue: String?) {
+    AUTO("auto", null),
+    NONE("none", "none"),
+    LOW("low", "low"),
+    MEDIUM("medium", "medium"),
+    HIGH("high", "high");
+
+    companion object {
+        fun fromId(id: String?): ReasoningEffort =
+            entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
+data class ModelCapabilities(
+    val supportsReasoningEffort: Boolean = false,
+    val supportsAnthropicThinking: Boolean = false,
+    val supportsGeminiThinkingLevel: Boolean = false,
+    val supportsDisableThinking: Boolean = false
+) {
+    val hasAdjustableThinkingOrEffort: Boolean
+        get() = supportsReasoningEffort || supportsAnthropicThinking || supportsGeminiThinkingLevel
+}
+
+object ModelCapabilityInspector {
+    fun inspect(preset: LlmProviderPreset, modelId: String): ModelCapabilities {
+        val m = modelId.trim().lowercase()
+        return when (preset.protocol) {
+            ApiProtocol.GEMINI_HIGH_THINKING -> ModelCapabilities(
+                supportsGeminiThinkingLevel = true,
+                supportsDisableThinking = false
+            )
+            ApiProtocol.ANTHROPIC_MESSAGES -> {
+                val supportsThinking = m.contains("sonnet-4") ||
+                    m.contains("opus-4") ||
+                    m.contains("haiku-4") ||
+                    m.contains("3-7-sonnet") ||
+                    m.contains("3.7-sonnet") ||
+                    m.contains("claude-4")
+                ModelCapabilities(
+                    supportsAnthropicThinking = supportsThinking,
+                    supportsDisableThinking = supportsThinking
+                )
+            }
+            ApiProtocol.OPENAI_COMPATIBLE -> when {
+                preset == LlmProviderPreset.GEMINI_BYOK || m.contains("gemini-2.5") ||
+                    m.contains("gemini-3") || m.contains("gemini-4") ->
+                    ModelCapabilities(
+                        supportsReasoningEffort = true,
+                        supportsDisableThinking = m.contains("flash")
+                    )
+                preset == LlmProviderPreset.XAI && m.contains("grok-3-mini") ->
+                    ModelCapabilities(
+                        supportsReasoningEffort = true,
+                        supportsDisableThinking = false
+                    )
+                isOpenAiReasoningModel(m) ->
+                    ModelCapabilities(
+                        supportsReasoningEffort = true,
+                        supportsDisableThinking = false
+                    )
+                preset == LlmProviderPreset.GROQ && (m.contains("qwen3") || m.contains("gpt-oss")) ->
+                    ModelCapabilities(
+                        supportsReasoningEffort = true,
+                        supportsDisableThinking = true
+                    )
+                else -> ModelCapabilities()
+            }
+        }
+    }
+
+    private fun isOpenAiReasoningModel(m: String): Boolean {
+        val shortName = m.substringAfterLast('/')
+        return shortName.startsWith("o1") ||
+            shortName.startsWith("o3") ||
+            shortName.startsWith("o4") ||
+            shortName.startsWith("gpt-5")
+    }
+}
+
 enum class LlmProviderPreset(
     val id: String,
     val displayName: String,
@@ -156,10 +235,16 @@ object ApiKeyDetector {
     private val zhipuKeyRegex = Regex("^[a-fA-F0-9]{16,}\\.[A-Za-z0-9_-]{8,}$")
 
     /**
+     * Extracts the first non-blank API key from a potentially multi-line key field.
+     */
+    fun firstKeyFromInput(rawInput: String): String =
+        rawInput.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+
+    /**
      * Returns an unambiguous preset if the key prefix/format uniquely identifies a provider.
      */
     fun detectExactPreset(rawKey: String): LlmProviderPreset? {
-        val key = rawKey.trim()
+        val key = firstKeyFromInput(rawKey)
         if (key.isEmpty()) return null
         return when {
             key.startsWith("sk-ant-") -> LlmProviderPreset.ANTHROPIC
@@ -184,7 +269,7 @@ object ApiKeyDetector {
         val exact = detectExactPreset(rawKey)
         if (exact != null) return listOf(exact)
 
-        val key = rawKey.trim()
+        val key = firstKeyFromInput(rawKey)
         val ordered = linkedSetOf<LlmProviderPreset>()
         if (currentPreset.protocol != ApiProtocol.GEMINI_HIGH_THINKING) {
             ordered.add(currentPreset)

@@ -89,7 +89,29 @@ data class AppStrings(
     val rateLimitRemaining: (Int) -> String,
     val truncatedOutputNotice: String,
     val apiKeyRequiredError: (String) -> String,
-    val unknownToolError: (String) -> String
+    val unknownToolError: (String) -> String,
+    val selectProviderLabel: String,
+    val providerPickerTitle: String,
+    val searchProvidersPlaceholder: String,
+    val protocolOpenAiLabel: String,
+    val protocolAnthropicLabel: String,
+    val protocolFirebaseLabel: String,
+    val apiKeysHelper: String,
+    val keysCountBadge: (Int) -> String,
+    val activeKeyBadge: (Int, Int) -> String,
+    val sectionContextBudget: String,
+    val contextTurnsLabel: (Int) -> String,
+    val contextTurnsDesc: String,
+    val toolOutputLimitLabel: (Int) -> String,
+    val toolOutputLimitDesc: String,
+    val reasoningEffortLabel: String,
+    val effortAuto: String,
+    val effortNone: String,
+    val effortLow: String,
+    val effortMedium: String,
+    val effortHigh: String,
+    val reasoningSupportedHint: String,
+    val reasoningNotConfigurableHint: String
 )
 
 val EnglishStrings = AppStrings(
@@ -180,7 +202,29 @@ val EnglishStrings = AppStrings(
     rateLimitRemaining = { remaining -> "$remaining req left" },
     truncatedOutputNotice = "Output stopped at the model token limit.",
     apiKeyRequiredError = { provider -> "An API key is required for $provider." },
-    unknownToolError = { toolName -> "Tool '$toolName' does not exist in Godot MCP tools/list." }
+    unknownToolError = { toolName -> "Tool '$toolName' does not exist in Godot MCP tools/list." },
+    selectProviderLabel = "Tap to choose provider",
+    providerPickerTitle = "Select LLM Provider",
+    searchProvidersPlaceholder = "Search providers…",
+    protocolOpenAiLabel = "OpenAI-Compatible",
+    protocolAnthropicLabel = "Anthropic Messages",
+    protocolFirebaseLabel = "Firebase AI Logic",
+    apiKeysHelper = "Enter one API key per line to rotate automatically on HTTP 429.",
+    keysCountBadge = { count -> "$count keys queued" },
+    activeKeyBadge = { index, total -> "Key #$index/$total" },
+    sectionContextBudget = "CONTEXT & TOKEN BUDGET",
+    contextTurnsLabel = { turns -> "Sliding window: $turns turns" },
+    contextTurnsDesc = "Keeps system prompt + task + recent turns to cap input tokens.",
+    toolOutputLimitLabel = { chars -> "Tool result cap: $chars chars" },
+    toolOutputLimitDesc = "Minifies JSON and truncates longer MCP tool outputs.",
+    reasoningEffortLabel = "Reasoning Effort & Thinking",
+    effortAuto = "Auto",
+    effortNone = "Off",
+    effortLow = "Low",
+    effortMedium = "Med",
+    effortHigh = "High",
+    reasoningSupportedHint = "Adjustable reasoning/thinking is supported by this model.",
+    reasoningNotConfigurableHint = "Selected model does not expose configurable reasoning effort."
 )
 
 val ArabicStrings = AppStrings(
@@ -271,7 +315,29 @@ val ArabicStrings = AppStrings(
     rateLimitRemaining = { remaining -> "$remaining طلب متبقٍ" },
     truncatedOutputNotice = "توقّف الرد عند الحد الأقصى لتوكنز النموذج.",
     apiKeyRequiredError = { provider -> "مفتاح API مطلوب لاستخدام $provider." },
-    unknownToolError = { toolName -> "الأداة '$toolName' غير موجودة في قائمة tools/list من Godot MCP." }
+    unknownToolError = { toolName -> "الأداة '$toolName' غير موجودة في قائمة tools/list من Godot MCP." },
+    selectProviderLabel = "اضغط لاختيار المزوّد",
+    providerPickerTitle = "اختر مزوّد LLM",
+    searchProvidersPlaceholder = "ابحث عن مزوّد…",
+    protocolOpenAiLabel = "متوافق مع OpenAI",
+    protocolAnthropicLabel = "بروتوكول Anthropic",
+    protocolFirebaseLabel = "Firebase AI Logic",
+    apiKeysHelper = "أدخل مفتاحاً في كل سطر للتبديل التلقائي عند خطأ 429.",
+    keysCountBadge = { count -> "$count مفاتيح جاهزة" },
+    activeKeyBadge = { index, total -> "مفتاح #$index/$total" },
+    sectionContextBudget = "سياق المحادثة وميزانية التوكنز",
+    contextTurnsLabel = { turns -> "نافذة السياق: آخر $turns دورات" },
+    contextTurnsDesc = "يُبقي التوجيه والمهمة وآخر الدورات فقط لمنع تضخم التوكنز.",
+    toolOutputLimitLabel = { chars -> "حد مخرجات الأداة: $chars حرف" },
+    toolOutputLimitDesc = "يضغط JSON ويقتطع المخرجات الأطول بعلامة [truncated].",
+    reasoningEffortLabel = "مستوى التفكير والعمق",
+    effortAuto = "تلقائي",
+    effortNone = "إيقاف",
+    effortLow = "منخفض",
+    effortMedium = "متوسط",
+    effortHigh = "عالٍ",
+    reasoningSupportedHint = "هذا النموذج يدعم ضبط مستوى التفكير والعمق فعلياً.",
+    reasoningNotConfigurableHint = "النموذج المختار لا يدعم تعديل مستوى التفكير."
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {

@@ -68,6 +68,7 @@ import com.example.model.ApiKeyDetector
 import com.example.model.ApiProtocol
 import com.example.model.AppLanguage
 import com.example.model.LlmProviderPreset
+import com.example.model.ModelCapabilityInspector
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.i18n.localizedMcpSummary
 import com.example.ui.theme.AccentIndigo
@@ -105,11 +106,21 @@ fun SettingsScreen(
     var modelName by remember(state.settings.modelName) { mutableStateOf(state.settings.modelName) }
     var userAgent by remember(state.settings.userAgent) { mutableStateOf(state.settings.userAgent) }
     var maxSteps by remember(state.settings.maxSteps) { mutableIntStateOf(state.settings.maxSteps) }
+    var contextWindowTurns by remember(state.settings.contextWindowTurns) {
+        mutableIntStateOf(state.settings.contextWindowTurns)
+    }
+    var maxToolOutputChars by remember(state.settings.maxToolOutputChars) {
+        mutableIntStateOf(state.settings.maxToolOutputChars)
+    }
+    var reasoningEffort by remember(state.settings.reasoningEffort) {
+        mutableStateOf(state.settings.reasoningEffort)
+    }
     var modelFilter by remember { mutableStateOf("") }
     var showApiKey by remember { mutableStateOf(false) }
+    var showProviderPicker by remember { mutableStateOf(false) }
     var savedBanner by remember { mutableStateOf(false) }
     var lastAutoProbedKey by remember(state.settings.apiKey) {
-        mutableStateOf(state.settings.apiKey.trim())
+        mutableStateOf(ApiKeyDetector.firstKeyFromInput(state.settings.apiKey))
     }
 
     fun currentEditedSettings(): AgentSettings = AgentSettings(
@@ -120,6 +131,9 @@ fun SettingsScreen(
         modelName = modelName,
         userAgent = userAgent,
         maxSteps = maxSteps,
+        contextWindowTurns = contextWindowTurns,
+        maxToolOutputChars = maxToolOutputChars,
+        reasoningEffort = reasoningEffort,
         language = state.settings.language
     )
 
@@ -130,18 +144,28 @@ fun SettingsScreen(
         savedBanner = false
     }
 
-    // Immediate prefix hint & debounced real API verification when a user enters/pastes a new key
+    // Immediate prefix hint & debounced real API verification when first key changes
     val detectedPrefixPreset = remember(apiKey) { ApiKeyDetector.detectExactPreset(apiKey) }
+    val parsedKeyCount = remember(apiKey) {
+        apiKey.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().count()
+    }
+    val modelCapabilities = remember(providerPreset, modelName) {
+        ModelCapabilityInspector.inspect(
+            preset = providerPreset,
+            modelId = modelName.ifBlank { providerPreset.defaultModel }
+        )
+    }
+
     LaunchedEffect(apiKey) {
-        val trimmed = apiKey.trim()
-        if (trimmed.length >= 20 && trimmed != lastAutoProbedKey) {
+        val firstKey = ApiKeyDetector.firstKeyFromInput(apiKey)
+        if (firstKey.length >= 20 && firstKey != lastAutoProbedKey) {
             if (detectedPrefixPreset != null && providerPreset != detectedPrefixPreset) {
                 providerPreset = detectedPrefixPreset
                 llmBaseUrl = detectedPrefixPreset.defaultBaseUrl
                 modelName = detectedPrefixPreset.defaultModel
             }
             delay(750)
-            lastAutoProbedKey = trimmed
+            lastAutoProbedKey = firstKey
             onVerifyKey(currentEditedSettings()) { resolved ->
                 applyResolvedSettings(resolved)
             }
@@ -335,17 +359,13 @@ fun SettingsScreen(
 
                 HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle)
 
-                // Multi-Provider Selector
+                // Single Provider Card -> opens clean modal window picker
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionLabel(strings.sectionProvider)
-                    ProviderPresetGrid(
+                    SelectedProviderCard(
                         selectedPreset = providerPreset,
-                        onSelectPreset = { preset ->
-                            providerPreset = preset
-                            llmBaseUrl = preset.defaultBaseUrl
-                            modelName = preset.defaultModel
-                            savedBanner = false
-                        }
+                        activeModelName = modelName,
+                        onClick = { showProviderPicker = true }
                     )
                     if (providerPreset.protocol == ApiProtocol.GEMINI_HIGH_THINKING) {
                         Text(
@@ -368,14 +388,23 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = strings.apiKeyLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = TextMuted
-                            )
+                            Column {
+                                Text(
+                                    text = strings.apiKeyLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TextMuted
+                                )
+                                if (parsedKeyCount > 1) {
+                                    Text(
+                                        text = strings.keysCountBadge(parsedKeyCount),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AccentIndigo
+                                    )
+                                }
+                            }
                             Button(
                                 onClick = {
-                                    lastAutoProbedKey = apiKey.trim()
+                                    lastAutoProbedKey = ApiKeyDetector.firstKeyFromInput(apiKey)
                                     onVerifyKey(currentEditedSettings()) { resolved ->
                                         applyResolvedSettings(resolved)
                                     }
@@ -436,7 +465,9 @@ fun SettingsScreen(
                                         color = TextMuted
                                     )
                                 },
-                                singleLine = true,
+                                singleLine = false,
+                                minLines = 1,
+                                maxLines = 4,
                                 textStyle = MonoCodeStyle.copy(color = TextPrimary),
                                 visualTransformation = if (showApiKey) {
                                     VisualTransformation.None
@@ -465,6 +496,12 @@ fun SettingsScreen(
                                     .testTag("api_key_input")
                             )
                         }
+
+                        Text(
+                            text = strings.apiKeysHelper,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
 
                         if (detectedPrefixPreset != null) {
                             Text(
@@ -532,6 +569,92 @@ fun SettingsScreen(
                         placeholder = AgentSettings.DEFAULT_USER_AGENT,
                         testTagName = "user_agent_input"
                     )
+                }
+
+                HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle)
+
+                // Context Budget & Capability-Gated Reasoning Effort
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    SectionLabel(strings.sectionContextBudget)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = strings.contextTurnsLabel(contextWindowTurns),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = strings.contextTurnsDesc,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                        Slider(
+                            value = contextWindowTurns.toFloat(),
+                            onValueChange = {
+                                contextWindowTurns = it.roundToInt().coerceIn(
+                                    AgentSettings.MIN_CONTEXT_TURNS,
+                                    AgentSettings.MAX_CONTEXT_TURNS
+                                )
+                                savedBanner = false
+                            },
+                            valueRange = AgentSettings.MIN_CONTEXT_TURNS.toFloat()..AgentSettings.MAX_CONTEXT_TURNS.toFloat(),
+                            steps = AgentSettings.MAX_CONTEXT_TURNS - AgentSettings.MIN_CONTEXT_TURNS - 1,
+                            colors = SliderDefaults.colors(
+                                thumbColor = AccentIndigo,
+                                activeTrackColor = AccentIndigo,
+                                inactiveTrackColor = SurfaceElevated
+                            ),
+                            modifier = Modifier.testTag("context_window_turns_slider")
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = strings.toolOutputLimitLabel(maxToolOutputChars),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = strings.toolOutputLimitDesc,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                        Slider(
+                            value = maxToolOutputChars.toFloat(),
+                            onValueChange = { raw ->
+                                val stepped = ((raw / 500f).roundToInt() * 500)
+                                maxToolOutputChars = stepped.coerceIn(
+                                    AgentSettings.MIN_TOOL_OUTPUT_CHARS,
+                                    AgentSettings.MAX_TOOL_OUTPUT_CHARS_LIMIT
+                                )
+                                savedBanner = false
+                            },
+                            valueRange = AgentSettings.MIN_TOOL_OUTPUT_CHARS.toFloat()..AgentSettings.MAX_TOOL_OUTPUT_CHARS_LIMIT.toFloat(),
+                            colors = SliderDefaults.colors(
+                                thumbColor = AccentIndigo,
+                                activeTrackColor = AccentIndigo,
+                                inactiveTrackColor = SurfaceElevated
+                            ),
+                            modifier = Modifier.testTag("tool_output_limit_slider")
+                        )
+                    }
+
+                    if (modelCapabilities.hasAdjustableThinkingOrEffort) {
+                        ReasoningEffortSelector(
+                            selectedEffort = reasoningEffort,
+                            capabilities = modelCapabilities,
+                            onSelectEffort = { chosen ->
+                                reasoningEffort = chosen
+                                savedBanner = false
+                            }
+                        )
+                    } else {
+                        Text(
+                            text = strings.reasoningNotConfigurableHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                    }
                 }
 
                 HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle)
@@ -625,5 +748,18 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showProviderPicker) {
+        ProviderPickerModalSheet(
+            selectedPreset = providerPreset,
+            onSelectPreset = { preset ->
+                providerPreset = preset
+                llmBaseUrl = preset.defaultBaseUrl
+                modelName = preset.defaultModel
+                savedBanner = false
+            },
+            onDismiss = { showProviderPicker = false }
+        )
     }
 }

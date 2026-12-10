@@ -77,6 +77,7 @@ class GeminiThinkingClient {
         userPrompt: String,
         tools: List<McpTool>,
         language: AppLanguage,
+        reasoningEffort: com.example.model.ReasoningEffort = com.example.model.ReasoningEffort.HIGH,
         onStreamChunk: (String) -> Unit
     ): String {
         val toolListSummary = if (tools.isEmpty()) {
@@ -106,7 +107,8 @@ class GeminiThinkingClient {
             appendLine(userPrompt)
         }
 
-        return runWithFallback { model ->
+        val planModel = thinkingModelForEffort(reasoningEffort)
+        return runWithFallback(preferredModel = planModel) { model ->
             val buffer = StringBuilder()
             model.generateContentStream(prompt).collect { chunk ->
                 val delta = chunk.text
@@ -119,6 +121,28 @@ class GeminiThinkingClient {
         }
     }
 
+    private fun thinkingModelForEffort(effort: com.example.model.ReasoningEffort): GenerativeModel {
+        val level = when (effort) {
+            com.example.model.ReasoningEffort.NONE -> ThinkingLevel.MINIMAL
+            com.example.model.ReasoningEffort.LOW -> ThinkingLevel.LOW
+            com.example.model.ReasoningEffort.MEDIUM -> ThinkingLevel.MEDIUM
+            com.example.model.ReasoningEffort.HIGH,
+            com.example.model.ReasoningEffort.AUTO -> ThinkingLevel.HIGH
+        }
+        return if (level == ThinkingLevel.HIGH) {
+            primaryThinkingModel
+        } else {
+            Firebase.ai.generativeModel(
+                modelName = GEMINI_THINKING_MODEL,
+                generationConfig = generationConfig {
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = level
+                    }
+                }
+            )
+        }
+    }
+
     suspend fun runAgentTurn(
         history: List<Content>,
         latestMessage: String,
@@ -126,6 +150,7 @@ class GeminiThinkingClient {
         stepIndex: Int,
         maxSteps: Int,
         language: AppLanguage,
+        reasoningEffort: com.example.model.ReasoningEffort = com.example.model.ReasoningEffort.HIGH,
         onStreamChunk: (String) -> Unit
     ): GeminiAgentDecision {
         val toolCatalog = JSONArray().apply {
@@ -161,7 +186,8 @@ class GeminiThinkingClient {
             appendLine(latestMessage)
         }
 
-        val rawResponse = runWithFallback { model ->
+        val modelForTurn = thinkingModelForEffort(reasoningEffort)
+        val rawResponse = runWithFallback(preferredModel = modelForTurn) { model ->
             val chat = model.startChat(history = history)
             val buffer = StringBuilder()
             chat.sendMessageStream(turnPrompt).collect { chunk ->
@@ -271,11 +297,12 @@ class GeminiThinkingClient {
     }
 
     private suspend fun <T> runWithFallback(
+        preferredModel: GenerativeModel = primaryThinkingModel,
         block: suspend (GenerativeModel) -> T
     ): T {
         com.example.firebase.awaitAppCheckReady()
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryThinkingModel) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(preferredModel) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary Gemini thinking model timed out; falling back", e)

@@ -275,6 +275,16 @@ private fun MinimalRunStatusLine(
                     maxLines = 1
                 )
             }
+            val totalKeys = state.settings.parsedApiKeys().size
+            if (totalKeys > 1) {
+                val safeIndex = (state.activeKeyIndex % totalKeys) + 1
+                Text(
+                    text = strings.activeKeyBadge(safeIndex, totalKeys),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AccentIndigo,
+                    maxLines = 1
+                )
+            }
         }
 
         if (state.runStatus != AgentRunStatus.RUNNING) {

@@ -13,8 +13,20 @@ data class AgentSettings(
     val modelName: String = LlmProviderPreset.OPENAI.defaultModel,
     val userAgent: String = DEFAULT_USER_AGENT,
     val maxSteps: Int = DEFAULT_MAX_STEPS,
+    val contextWindowTurns: Int = DEFAULT_CONTEXT_WINDOW_TURNS,
+    val maxToolOutputChars: Int = DEFAULT_MAX_TOOL_OUTPUT_CHARS,
+    val reasoningEffort: ReasoningEffort = ReasoningEffort.AUTO,
     val language: AppLanguage = AppLanguage.ENGLISH
 ) {
+    fun parsedApiKeys(): List<String> = apiKey
+        .lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .toList()
+
+    fun primaryApiKey(): String = parsedApiKeys().firstOrNull().orEmpty()
+
     companion object {
         const val DEFAULT_MCP_URL = "http://127.0.0.1:8765"
         const val DEFAULT_LLM_BASE_URL = "https://api.openai.com/v1"
@@ -23,6 +35,12 @@ data class AgentSettings(
         const val DEFAULT_MAX_STEPS = 10
         const val MIN_STEPS = 1
         const val MAX_STEPS_LIMIT = 30
+        const val DEFAULT_CONTEXT_WINDOW_TURNS = 4
+        const val MIN_CONTEXT_TURNS = 1
+        const val MAX_CONTEXT_TURNS = 12
+        const val DEFAULT_MAX_TOOL_OUTPUT_CHARS = 2000
+        const val MIN_TOOL_OUTPUT_CHARS = 500
+        const val MAX_TOOL_OUTPUT_CHARS_LIMIT = 8000
     }
 }
 
@@ -114,5 +132,6 @@ data class AgentConsoleUiState(
     val isVerifyingKey: Boolean = false,
     val keyVerificationStatus: KeyVerificationResult? = null,
     val sessionTokenUsage: TokenUsage = TokenUsage(),
-    val latestRateLimit: RateLimitInfo? = null
+    val latestRateLimit: RateLimitInfo? = null,
+    val activeKeyIndex: Int = 0
 )

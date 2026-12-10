@@ -12,6 +12,7 @@ import com.example.model.AgentSettings
 import com.example.model.ApiProtocol
 import com.example.model.AppLanguage
 import com.example.model.LlmProviderPreset
+import com.example.model.ReasoningEffort
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -32,6 +33,9 @@ class SettingsRepository(private val context: Context) {
         val MODEL_NAME = stringPreferencesKey("model_name")
         val USER_AGENT = stringPreferencesKey("user_agent")
         val MAX_STEPS = intPreferencesKey("max_steps")
+        val CONTEXT_WINDOW_TURNS = intPreferencesKey("context_window_turns")
+        val MAX_TOOL_OUTPUT_CHARS = intPreferencesKey("max_tool_output_chars")
+        val REASONING_EFFORT = stringPreferencesKey("reasoning_effort")
         val LANGUAGE = stringPreferencesKey("app_language")
     }
 
@@ -77,6 +81,11 @@ class SettingsRepository(private val context: Context) {
                     ?: AgentSettings.DEFAULT_USER_AGENT,
                 maxSteps = (prefs[Keys.MAX_STEPS] ?: AgentSettings.DEFAULT_MAX_STEPS)
                     .coerceIn(AgentSettings.MIN_STEPS, AgentSettings.MAX_STEPS_LIMIT),
+                contextWindowTurns = (prefs[Keys.CONTEXT_WINDOW_TURNS] ?: AgentSettings.DEFAULT_CONTEXT_WINDOW_TURNS)
+                    .coerceIn(AgentSettings.MIN_CONTEXT_TURNS, AgentSettings.MAX_CONTEXT_TURNS),
+                maxToolOutputChars = (prefs[Keys.MAX_TOOL_OUTPUT_CHARS] ?: AgentSettings.DEFAULT_MAX_TOOL_OUTPUT_CHARS)
+                    .coerceIn(AgentSettings.MIN_TOOL_OUTPUT_CHARS, AgentSettings.MAX_TOOL_OUTPUT_CHARS_LIMIT),
+                reasoningEffort = ReasoningEffort.fromId(prefs[Keys.REASONING_EFFORT]),
                 language = language
             )
         }
@@ -88,18 +97,32 @@ class SettingsRepository(private val context: Context) {
             else url.ifBlank { preset.defaultBaseUrl }
         }
         val cleanModel = settings.modelName.trim().ifBlank { preset.defaultModel }
+        val normalizedKeys = settings.apiKey
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
 
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.MCP_URL] = settings.mcpUrl.trim().ifBlank { AgentSettings.DEFAULT_MCP_URL }
             prefs[Keys.PROVIDER_PRESET_ID] = preset.id
             prefs[Keys.LLM_BASE_URL] = cleanBaseUrl
-            prefs[Keys.API_KEY] = settings.apiKey.trim()
+            prefs[Keys.API_KEY] = normalizedKeys
             prefs[Keys.MODEL_NAME] = cleanModel
             prefs[Keys.USER_AGENT] = settings.userAgent.trim().ifBlank { AgentSettings.DEFAULT_USER_AGENT }
             prefs[Keys.MAX_STEPS] = settings.maxSteps.coerceIn(
                 AgentSettings.MIN_STEPS,
                 AgentSettings.MAX_STEPS_LIMIT
             )
+            prefs[Keys.CONTEXT_WINDOW_TURNS] = settings.contextWindowTurns.coerceIn(
+                AgentSettings.MIN_CONTEXT_TURNS,
+                AgentSettings.MAX_CONTEXT_TURNS
+            )
+            prefs[Keys.MAX_TOOL_OUTPUT_CHARS] = settings.maxToolOutputChars.coerceIn(
+                AgentSettings.MIN_TOOL_OUTPUT_CHARS,
+                AgentSettings.MAX_TOOL_OUTPUT_CHARS_LIMIT
+            )
+            prefs[Keys.REASONING_EFFORT] = settings.reasoningEffort.id
             prefs[Keys.LANGUAGE] = settings.language.code
         }
     }

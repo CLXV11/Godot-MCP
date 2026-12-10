@@ -24,6 +24,7 @@ import com.example.model.TokenUsage
 import com.example.network.AnthropicLlmClient
 import com.example.network.AnthropicMessage
 import com.example.network.AnthropicToolResultItem
+import com.example.network.ContextBudgetManager
 import com.example.network.HttpClients
 import com.example.network.LlmApiException
 import com.example.network.McpBridgeException
@@ -46,9 +47,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 private const val TAG = "AgentViewModel"
-private const val MAX_TOOL_OUTPUT_CHARS = 24_000
 private const val MAX_UI_RESULT_CHARS = 40_000
-private const val MAX_HISTORY_ESTIMATED_CHARS = 120_000
 
 class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -117,7 +116,8 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                         state.mcpStatus
                     },
                     discoveredModels = if (providerChanged || keyChanged) emptyList() else state.discoveredModels,
-                    keyVerificationStatus = if (providerChanged || keyChanged) null else state.keyVerificationStatus
+                    keyVerificationStatus = if (providerChanged || keyChanged) null else state.keyVerificationStatus,
+                    activeKeyIndex = if (keyChanged) 0 else state.activeKeyIndex
                 )
             }
         }
@@ -130,7 +130,8 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     discoveredModels = emptyList(),
                     keyVerificationStatus = null,
-                    latestRateLimit = null
+                    latestRateLimit = null,
+                    activeKeyIndex = 0
                 )
             }
         }
@@ -148,12 +149,13 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     isVerifyingKey = true,
                     keyVerificationStatus = null,
+                    activeKeyIndex = 0,
                     llmStatus = ServiceStatus(ConnectionState.CHECKING, strings.verifyingKeyLabel)
                 )
             }
 
             if (draftSettings.providerPreset.protocol == ApiProtocol.GEMINI_HIGH_THINKING &&
-                draftSettings.apiKey.isBlank()
+                draftSettings.primaryApiKey().isBlank()
             ) {
                 val testOutcome = runCatching { geminiThinkingClient.testConnection() }
                 testOutcome.fold(
@@ -338,13 +340,21 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                             openAiClient.fetchModels(
                                 baseUrl = currentSettings.llmBaseUrl,
                                 apiKey = currentSettings.apiKey,
-                                userAgent = currentSettings.userAgent
+                                userAgent = currentSettings.userAgent,
+                                startingKeyIndex = _uiState.value.activeKeyIndex,
+                                onKeyRotated = { nextIdx ->
+                                    _uiState.update { it.copy(activeKeyIndex = nextIdx) }
+                                }
                             )
                         ApiProtocol.ANTHROPIC_MESSAGES ->
                             anthropicClient.fetchModels(
                                 baseUrl = currentSettings.llmBaseUrl,
                                 apiKey = currentSettings.apiKey,
-                                userAgent = currentSettings.userAgent
+                                userAgent = currentSettings.userAgent,
+                                startingKeyIndex = _uiState.value.activeKeyIndex,
+                                onKeyRotated = { nextIdx ->
+                                    _uiState.update { it.copy(activeKeyIndex = nextIdx) }
+                                }
                             )
                         ApiProtocol.GEMINI_HIGH_THINKING -> {
                             val msg = geminiThinkingClient.testConnection()
@@ -494,7 +504,7 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             try {
-                if (settings.providerPreset.requiresApiKey && settings.apiKey.isBlank()) {
+                if (settings.providerPreset.requiresApiKey && settings.primaryApiKey().isBlank()) {
                     throw LlmApiException(strings.apiKeyRequiredError(settings.providerPreset.displayName))
                 }
 
@@ -609,6 +619,7 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                 userPrompt = prompt,
                 tools = tools,
                 language = settings.language,
+                reasoningEffort = settings.reasoningEffort,
                 onStreamChunk = { partial ->
                     updateStep(planStepId) { step ->
                         step.copy(body = partial)
@@ -681,7 +692,10 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
         val maxSteps = settings.maxSteps.coerceIn(AgentSettings.MIN_STEPS, AgentSettings.MAX_STEPS_LIMIT)
         for (step in 1..maxSteps) {
-            trimOpenAiHistoryIfNeeded(messages)
+            val windowedMessages = ContextBudgetManager.applyOpenAiSlidingWindow(
+                messages = messages,
+                maxRecentTurns = settings.contextWindowTurns
+            )
 
             _uiState.update {
                 it.copy(
@@ -693,8 +707,12 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             val llmStarted = System.currentTimeMillis()
             val turnResult = openAiClient.createChatCompletion(
                 settings = settings,
-                messages = messages,
-                tools = tools
+                messages = windowedMessages,
+                tools = tools,
+                startingKeyIndex = _uiState.value.activeKeyIndex,
+                onKeyRotated = { nextIdx ->
+                    _uiState.update { it.copy(activeKeyIndex = nextIdx) }
+                }
             )
             val llmElapsed = System.currentTimeMillis() - llmStarted
 
@@ -817,7 +835,10 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
         val maxSteps = settings.maxSteps.coerceIn(AgentSettings.MIN_STEPS, AgentSettings.MAX_STEPS_LIMIT)
         for (step in 1..maxSteps) {
-            trimAnthropicHistoryIfNeeded(messages)
+            val windowedMessages = ContextBudgetManager.applyAnthropicSlidingWindow(
+                messages = messages,
+                maxRecentTurns = settings.contextWindowTurns
+            )
 
             _uiState.update {
                 it.copy(
@@ -830,8 +851,12 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             val turnResult = anthropicClient.createMessageTurn(
                 settings = settings,
                 systemPrompt = systemPrompt,
-                messages = messages,
-                tools = tools
+                messages = windowedMessages,
+                tools = tools,
+                startingKeyIndex = _uiState.value.activeKeyIndex,
+                onKeyRotated = { nextIdx ->
+                    _uiState.update { it.copy(activeKeyIndex = nextIdx) }
+                }
             )
             val llmElapsed = System.currentTimeMillis() - llmStarted
 
@@ -957,7 +982,10 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
         val maxSteps = settings.maxSteps.coerceIn(AgentSettings.MIN_STEPS, AgentSettings.MAX_STEPS_LIMIT)
         for (step in 1..maxSteps) {
-            trimGeminiHistoryIfNeeded(history)
+            val windowedHistory = ContextBudgetManager.applyGeminiSlidingWindow(
+                history = history,
+                maxRecentTurns = settings.contextWindowTurns
+            )
             _uiState.update {
                 it.copy(
                     currentStepIndex = step,
@@ -979,12 +1007,13 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
             val startMs = System.currentTimeMillis()
             val decision = geminiThinkingClient.runAgentTurn(
-                history = history.toList(),
+                history = windowedHistory,
                 latestMessage = nextInput,
                 tools = tools,
                 stepIndex = step,
                 maxSteps = maxSteps,
                 language = settings.language,
+                reasoningEffort = settings.reasoningEffort,
                 onStreamChunk = { partial ->
                     updateStep(streamStepId) { s -> s.copy(body = partial) }
                 }
@@ -1133,7 +1162,10 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             )
             val elapsed = System.currentTimeMillis() - toolStart
             val uiJson = capText(HttpClients.prettyJson(result.rawJson), MAX_UI_RESULT_CHARS)
-            val boundedModelFeedback = capText(result.contentText, MAX_TOOL_OUTPUT_CHARS)
+            val boundedModelFeedback = ContextBudgetManager.minifyAndTruncateToolOutput(
+                rawOutput = result.contentText,
+                maxChars = settings.maxToolOutputChars
+            )
 
             updateStep(stepCardId) { existing ->
                 existing.copy(
@@ -1170,55 +1202,7 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
     private fun capText(text: String, maxChars: Int): String {
         if (text.length <= maxChars) return text
         val omitted = text.length - maxChars
-        return text.take(maxChars) + "\n...[truncated $omitted chars to stay within context limits]"
-    }
-
-    private fun trimOpenAiHistoryIfNeeded(messages: MutableList<OpenAiMessage>) {
-        // Estimate size; keep index 0 (System) and index 1 (User), prune oldest assistant/tool pairs cleanly
-        fun totalChars(): Int = messages.sumOf {
-            when (it) {
-                is OpenAiMessage.System -> it.content.length
-                is OpenAiMessage.User -> it.content.length
-                is OpenAiMessage.Assistant -> (it.content?.length ?: 0) + it.toolCalls.sumOf { tc -> tc.argumentsJson.length }
-                is OpenAiMessage.ToolResult -> it.content.length
-            }
-        }
-        while (totalChars() > MAX_HISTORY_ESTIMATED_CHARS && messages.size > 4) {
-            // Remove oldest message after System + User, and any trailing orphan ToolResult items
-            val removed = messages.removeAt(2)
-            if (removed is OpenAiMessage.Assistant && removed.toolCalls.isNotEmpty()) {
-                while (messages.size > 2 && messages[2] is OpenAiMessage.ToolResult) {
-                    messages.removeAt(2)
-                }
-            }
-        }
-    }
-
-    private fun trimAnthropicHistoryIfNeeded(messages: MutableList<AnthropicMessage>) {
-        fun totalChars(): Int = messages.sumOf {
-            when (it) {
-                is AnthropicMessage.UserText -> it.text.length
-                is AnthropicMessage.AssistantTurn -> (it.text?.length ?: 0) + it.toolUses.sumOf { tu -> tu.argumentsJson.length }
-                is AnthropicMessage.UserToolResults -> it.results.sumOf { r -> r.content.length }
-            }
-        }
-        // Keep index 0 (initial user prompt); prune oldest AssistantTurn + UserToolResults pair
-        while (totalChars() > MAX_HISTORY_ESTIMATED_CHARS && messages.size > 3) {
-            messages.removeAt(1)
-            if (messages.size > 1 && messages[1] is AnthropicMessage.UserToolResults) {
-                messages.removeAt(1)
-            }
-        }
-    }
-
-    private fun trimGeminiHistoryIfNeeded(history: MutableList<Content>) {
-        // Keep initial (user, model) pair + most recent 14 pairs (max 32 Content items)
-        while (history.size > 32) {
-            history.removeAt(2)
-            if (history.size > 2) {
-                history.removeAt(2)
-            }
-        }
+        return text.take(maxChars) + "\n...[truncated $omitted chars]"
     }
 
     private fun appendStep(step: AgentStep) {

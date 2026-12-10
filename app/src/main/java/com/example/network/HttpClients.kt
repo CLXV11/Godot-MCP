@@ -29,18 +29,40 @@ object HttpClients {
             .build()
     }
 
-    /**
-     * Executes an HTTP request with automatic cancellable backoff retries on HTTP 429.
-     * Returns HTTP code, response body, and extracted response headers without leaking Response handles.
-     */
     suspend fun executeWithRateLimitRetry(
         client: OkHttpClient,
         requestBuilder: () -> Request,
         onRateLimitHeaders: (Response) -> Unit = {}
+    ): HttpCallResult = executeWithKeyRotationAndRetry(
+        client = client,
+        apiKeys = emptyList(),
+        startingKeyIndex = 0,
+        onKeyRotated = {},
+        requestBuilder = { requestBuilder() },
+        onRateLimitHeaders = onRateLimitHeaders
+    )
+
+    /**
+     * Executes an HTTP request with:
+     * 1) Immediate rotation across [apiKeys] when HTTP 429 quota exceeded occurs.
+     * 2) Cancellable exponential backoff retries with Retry-After support once keys are exhausted.
+     */
+    suspend fun executeWithKeyRotationAndRetry(
+        client: OkHttpClient,
+        apiKeys: List<String>,
+        startingKeyIndex: Int = 0,
+        onKeyRotated: (Int) -> Unit = {},
+        requestBuilder: (apiKey: String) -> Request,
+        onRateLimitHeaders: (Response) -> Unit = {}
     ): HttpCallResult {
-        var attempt = 0
+        val effectiveKeys = if (apiKeys.isEmpty()) listOf("") else apiKeys
+        var currentKeyIdx = startingKeyIndex.coerceIn(0, effectiveKeys.lastIndex)
+        var rotationsInRequest = 0
+        var backoffAttempt = 0
+
         while (true) {
-            val request = requestBuilder()
+            val activeKey = effectiveKeys[currentKeyIdx]
+            val request = requestBuilder(activeKey)
             val response = client.newCall(request).execute()
             val code = response.code
             val message = response.message
@@ -50,18 +72,31 @@ object HttpClients {
                 res.body?.string().orEmpty()
             }
 
-            if (code == 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
-                val waitMs = parseRetryDelayMs(retryAfterHeader, bodyText, attempt)
-                delay(waitMs)
-                attempt++
-                continue
+            if (code == 429) {
+                if (effectiveKeys.size > 1 && rotationsInRequest < effectiveKeys.size - 1) {
+                    currentKeyIdx = (currentKeyIdx + 1) % effectiveKeys.size
+                    rotationsInRequest++
+                    onKeyRotated(currentKeyIdx)
+                    continue
+                }
+                if (backoffAttempt < MAX_RATE_LIMIT_RETRIES) {
+                    val waitMs = parseRetryDelayMs(retryAfterHeader, bodyText, backoffAttempt)
+                    delay(waitMs)
+                    backoffAttempt++
+                    if (effectiveKeys.size > 1) {
+                        currentKeyIdx = (currentKeyIdx + 1) % effectiveKeys.size
+                        onKeyRotated(currentKeyIdx)
+                    }
+                    continue
+                }
             }
 
             return HttpCallResult(
                 code = code,
                 message = message,
                 body = bodyText,
-                retryAfterHeader = retryAfterHeader
+                retryAfterHeader = retryAfterHeader,
+                usedKeyIndex = currentKeyIdx
             )
         }
     }
@@ -124,7 +159,8 @@ data class HttpCallResult(
     val code: Int,
     val message: String,
     val body: String,
-    val retryAfterHeader: String?
+    val retryAfterHeader: String?,
+    val usedKeyIndex: Int = 0
 ) {
     val isSuccessful: Boolean get() = code in 200..299
 }

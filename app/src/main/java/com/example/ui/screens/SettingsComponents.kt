@@ -6,12 +6,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,16 +20,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.UnfoldMore
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,12 +52,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.example.model.ApiProtocol
 import com.example.model.ConnectionState
 import com.example.model.DiscoveredModel
 import com.example.model.KeyVerificationResult
 import com.example.model.LlmProviderPreset
+import com.example.model.ModelCapabilities
+import com.example.model.ReasoningEffort
 import com.example.model.ServiceStatus
 import com.example.ui.components.CalmErrorCard
+import com.example.ui.i18n.AppStrings
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.AccentIndigo
 import com.example.ui.theme.BorderSubtle
@@ -55,6 +70,7 @@ import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusOnline
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceSidebar
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -124,37 +140,282 @@ internal fun SegmentedTab(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+private fun protocolLabel(protocol: ApiProtocol, strings: AppStrings): String = when (protocol) {
+    ApiProtocol.OPENAI_COMPATIBLE -> strings.protocolOpenAiLabel
+    ApiProtocol.ANTHROPIC_MESSAGES -> strings.protocolAnthropicLabel
+    ApiProtocol.GEMINI_HIGH_THINKING -> strings.protocolFirebaseLabel
+}
+
 @Composable
-internal fun ProviderPresetGrid(
+internal fun SelectedProviderCard(
     selectedPreset: LlmProviderPreset,
-    onSelectPreset: (LlmProviderPreset) -> Unit
+    activeModelName: String,
+    onClick: () -> Unit
 ) {
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    val strings = LocalAppStrings.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = SurfaceCard,
+        border = BorderStroke(1.dp, BorderSubtle),
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .testTag("provider_selector_card")
     ) {
-        LlmProviderPreset.entries.forEach { preset ->
-            val selected = preset == selectedPreset
-            Surface(
-                onClick = { onSelectPreset(preset) },
-                shape = RoundedCornerShape(9.dp),
-                color = if (selected) SurfaceElevated else SurfaceCard,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (selected) AccentIndigo else BorderSubtle
-                ),
-                modifier = Modifier.testTag("provider_chip_${preset.id}")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(SurfaceElevated),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = preset.displayName,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (selected) TextPrimary else TextSecondary,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                Icon(
+                    imageVector = Icons.Outlined.Dns,
+                    contentDescription = null,
+                    tint = AccentIndigo,
+                    modifier = Modifier.size(18.dp)
                 )
             }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = selectedPreset.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    val modelPart = activeModelName.ifBlank { selectedPreset.defaultModel }
+                    Text(
+                        text = "${protocolLabel(selectedPreset.protocol, strings)} · $modelPart",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Icon(
+                imageVector = Icons.Outlined.UnfoldMore,
+                contentDescription = strings.selectProviderLabel,
+                tint = TextSecondary,
+                modifier = Modifier.size(20.dp)
+            )
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ProviderPickerModalSheet(
+    selectedPreset: LlmProviderPreset,
+    onSelectPreset: (LlmProviderPreset) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var searchQuery by remember { mutableStateOf("") }
+
+    val filteredPresets = remember(searchQuery) {
+        if (searchQuery.isBlank()) {
+            LlmProviderPreset.entries
+        } else {
+            val q = searchQuery.trim().lowercase()
+            LlmProviderPreset.entries.filter {
+                it.displayName.lowercase().contains(q) ||
+                    it.defaultModel.lowercase().contains(q) ||
+                    it.id.lowercase().contains(q)
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = SurfaceSidebar,
+        contentColor = TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = strings.providerPickerTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = strings.navigateBackDesc,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            TextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = {
+                    Text(
+                        text = strings.searchProvidersPlaceholder,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted
+                    )
+                },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
+                shape = RoundedCornerShape(10.dp),
+                colors = cleanFieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("search_providers_input")
+            )
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = SurfaceCard,
+                border = BorderStroke(0.5.dp, BorderSubtle),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+            ) {
+                LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                    items(filteredPresets, key = { it.id }) { preset ->
+                        val isSelected = preset == selectedPreset
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSelectPreset(preset)
+                                    onDismiss()
+                                }
+                                .background(if (isSelected) SurfaceElevated else Color.Transparent)
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("provider_option_${preset.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = preset.displayName,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (isSelected) TextPrimary else TextSecondary
+                                )
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    Text(
+                                        text = "${protocolLabel(preset.protocol, strings)} · ${preset.defaultModel}",
+                                        style = MonoCodeStyle.copy(color = TextMuted),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = null,
+                                    tint = AccentIndigo,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ReasoningEffortSelector(
+    selectedEffort: ReasoningEffort,
+    capabilities: ModelCapabilities,
+    onSelectEffort: (ReasoningEffort) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val allowedOptions = buildList {
+        add(ReasoningEffort.AUTO)
+        if (capabilities.supportsDisableThinking) {
+            add(ReasoningEffort.NONE)
+        }
+        add(ReasoningEffort.LOW)
+        add(ReasoningEffort.MEDIUM)
+        add(ReasoningEffort.HIGH)
+    }
+
+    val effectiveSelected = if (selectedEffort in allowedOptions) selectedEffort else ReasoningEffort.AUTO
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = strings.reasoningEffortLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = TextMuted
+        )
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = SurfaceCard,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                allowedOptions.forEach { option ->
+                    val label = when (option) {
+                        ReasoningEffort.AUTO -> strings.effortAuto
+                        ReasoningEffort.NONE -> strings.effortNone
+                        ReasoningEffort.LOW -> strings.effortLow
+                        ReasoningEffort.MEDIUM -> strings.effortMedium
+                        ReasoningEffort.HIGH -> strings.effortHigh
+                    }
+                    SegmentedTab(
+                        label = label,
+                        selected = effectiveSelected == option,
+                        onClick = { onSelectEffort(option) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("reasoning_effort_${option.id}")
+                    )
+                }
+            }
+        }
+        Text(
+            text = strings.reasoningSupportedHint,
+            style = MaterialTheme.typography.labelSmall,
+            color = AccentIndigo
+        )
     }
 }
 

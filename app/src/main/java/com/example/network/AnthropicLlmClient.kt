@@ -4,7 +4,9 @@ import com.example.model.AgentSettings
 import com.example.model.DiscoveredModel
 import com.example.model.LlmProviderPreset
 import com.example.model.McpTool
+import com.example.model.ModelCapabilityInspector
 import com.example.model.RateLimitInfo
+import com.example.model.ReasoningEffort
 import com.example.model.TokenUsage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -57,22 +59,27 @@ class AnthropicLlmClient(
     suspend fun fetchModels(
         baseUrl: String,
         apiKey: String,
-        userAgent: String
+        userAgent: String,
+        startingKeyIndex: Int = 0,
+        onKeyRotated: (Int) -> Unit = {}
     ): OpenAiLlmClient.ModelsFetchOutcome = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey.trim()
-        if (cleanKey.isEmpty()) {
+        val keys = apiKey.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
+        if (keys.isEmpty()) {
             throw LlmApiException("Anthropic API key is required.")
         }
         val modelsUrl = resolveModelsUrl(baseUrl)
         try {
             var latestRateLimit: RateLimitInfo? = null
-            val callResult = HttpClients.executeWithRateLimitRetry(
+            val callResult = HttpClients.executeWithKeyRotationAndRetry(
                 client = client,
-                requestBuilder = {
+                apiKeys = keys,
+                startingKeyIndex = startingKeyIndex,
+                onKeyRotated = onKeyRotated,
+                requestBuilder = { activeKey ->
                     Request.Builder()
                         .url(modelsUrl)
                         .get()
-                        .header("x-api-key", cleanKey)
+                        .header("x-api-key", activeKey)
                         .header("anthropic-version", ANTHROPIC_API_VERSION)
                         .header("User-Agent", userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
                         .header("Accept", "application/json")
@@ -116,36 +123,54 @@ class AnthropicLlmClient(
         }
     }
 
-    suspend fun testConnection(settings: AgentSettings): String = withContext(Dispatchers.IO) {
-        val outcome = fetchModels(
-            baseUrl = settings.llmBaseUrl.ifBlank { LlmProviderPreset.ANTHROPIC.defaultBaseUrl },
-            apiKey = settings.apiKey,
-            userAgent = settings.userAgent
-        )
-        if (outcome.modelsListSupported) {
-            "Connected (${outcome.models.size} Anthropic models)"
-        } else {
-            "Anthropic endpoint reachable"
-        }
-    }
-
     suspend fun createMessageTurn(
         settings: AgentSettings,
         systemPrompt: String,
         messages: List<AnthropicMessage>,
         tools: List<McpTool>,
-        maxTokens: Int = DEFAULT_MAX_TOKENS
+        maxTokens: Int = DEFAULT_MAX_TOKENS,
+        startingKeyIndex: Int = 0,
+        onKeyRotated: (Int) -> Unit = {}
     ): AnthropicChatTurnResult = withContext(Dispatchers.IO) {
-        val cleanKey = settings.apiKey.trim()
-        if (cleanKey.isEmpty()) {
+        val keys = settings.parsedApiKeys()
+        if (keys.isEmpty()) {
             throw LlmApiException("Anthropic API key is required.")
         }
         val endpoint = resolveMessagesUrl(settings.llmBaseUrl)
+        val modelId = settings.modelName.trim().ifBlank { LlmProviderPreset.ANTHROPIC.defaultModel }
+        val caps = ModelCapabilityInspector.inspect(settings.providerPreset, modelId)
+
+        val thinkingBudget = when {
+            !caps.supportsAnthropicThinking -> null
+            settings.reasoningEffort == ReasoningEffort.LOW -> 2048
+            settings.reasoningEffort == ReasoningEffort.MEDIUM -> 6144
+            settings.reasoningEffort == ReasoningEffort.HIGH -> 12288
+            else -> null
+        }
+        val effectiveMaxTokens = if (thinkingBudget != null) {
+            maxOf(maxTokens, thinkingBudget + 4096)
+        } else {
+            maxTokens
+        }
+
         val payload = JSONObject().apply {
-            put("model", settings.modelName.trim().ifBlank { LlmProviderPreset.ANTHROPIC.defaultModel })
-            put("max_tokens", maxTokens)
+            put("model", modelId)
+            put("max_tokens", effectiveMaxTokens)
             if (systemPrompt.isNotBlank()) {
                 put("system", systemPrompt)
+            }
+            if (caps.supportsAnthropicThinking && settings.reasoningEffort != ReasoningEffort.AUTO) {
+                if (settings.reasoningEffort == ReasoningEffort.NONE) {
+                    put("thinking", JSONObject().put("type", "disabled"))
+                } else if (thinkingBudget != null) {
+                    put(
+                        "thinking",
+                        JSONObject().apply {
+                            put("type", "enabled")
+                            put("budget_tokens", thinkingBudget)
+                        }
+                    )
+                }
             }
             put("messages", buildMessagesArray(messages))
             if (tools.isNotEmpty()) {
@@ -156,15 +181,18 @@ class AnthropicLlmClient(
         var latestRateLimit: RateLimitInfo? = null
 
         val callResult = try {
-            HttpClients.executeWithRateLimitRetry(
+            HttpClients.executeWithKeyRotationAndRetry(
                 client = client,
-                requestBuilder = {
+                apiKeys = keys,
+                startingKeyIndex = startingKeyIndex,
+                onKeyRotated = onKeyRotated,
+                requestBuilder = { activeKey ->
                     Request.Builder()
                         .url(endpoint)
                         .post(payloadJson.toRequestBody(jsonMediaType))
                         .header("Content-Type", "application/json")
                         .header("Accept", "application/json")
-                        .header("x-api-key", cleanKey)
+                        .header("x-api-key", activeKey)
                         .header("anthropic-version", ANTHROPIC_API_VERSION)
                         .header("User-Agent", settings.userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
                         .build()

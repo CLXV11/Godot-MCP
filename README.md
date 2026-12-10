@@ -1,0 +1,146 @@
+<div align="center">
+
+<img src="app/src/main/res/drawable/img_godot_mcp_icon.png" width="84" height="84" alt="Godot MCP App Icon" />
+
+# Godot MCP
+
+**Native Android AI Agent Controller & JSON-RPC 2.0 Bridge for Godot 4**
+
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.4-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
+[![Android API](https://img.shields.io/badge/Android-SDK%2024--36-3DDC84?style=flat-square&logo=android&logoColor=white)](app/build.gradle.kts)
+[![Godot 4](https://img.shields.io/badge/Godot%204-MCP%20Bridge-478CBF?style=flat-square&logo=godotengine&logoColor=white)](app/src/main/java/com/example/network/McpJsonRpcClient.kt)
+[![Firebase AI Logic](https://img.shields.io/badge/Firebase-AI%20Logic-DD2C00?style=flat-square&logo=firebase&logoColor=white)](app/src/main/java/com/example/ai/GeminiThinkingClient.kt)
+[![GitHub Actions](https://img.shields.io/badge/CI-APK%20Build-2088FF?style=flat-square&logo=githubactions&logoColor=white)](.github/workflows/build-apk.yml)
+
+</div>
+
+---
+
+Godot MCP replaces raw terminal loops on Android with a structured, matte-dark Jetpack Compose controller. It connects directly to a local Godot 4 Model Context Protocol (MCP) server over HTTP/JSON-RPC 2.0 and runs an autonomous multi-step tool loop against OpenAI-compatible endpoints, Anthropic Messages, or Firebase AI Logic.
+
+---
+
+## Architecture & Data Flow
+
+```mermaid
+flowchart LR
+    UI["Compose UI\nAgentConsole & Settings"] --> VM["AgentViewModel\nStateFlow & Loop Orchestrator"]
+    VM --> Budget["ContextBudgetManager\nSliding Window & JSON Minifier"]
+    Budget --> OpenAI["OpenAiLlmClient\n/chat/completions + thought_signature"]
+    Budget --> Claude["AnthropicLlmClient\n/v1/messages + thinking"]
+    Budget --> Gemini["GeminiThinkingClient\nFirebase AI Logic + ThinkingLevel"]
+    OpenAI --> Rotator["HttpClients\nMulti-Key Rotation & 429 Backoff"]
+    Claude --> Rotator
+    VM --> MCP["McpJsonRpcClient\nJSON-RPC 2.0 + Session Recovery"]
+    MCP <-->|http://127.0.0.1:8765| Godot["Godot 4 MCP Server\ntools/list · tools/call"]
+```
+
+---
+
+## Technical Highlights
+
+| Subsystem | Implementation | Source |
+| :--- | :--- | :--- |
+| **MCP Transport** | JSON-RPC 2.0 `initialize`, `tools/list`, and `tools/call` with `Mcp-Session-Id` lifecycle and automatic recovery on stale-session errors | [`McpJsonRpcClient.kt`](app/src/main/java/com/example/network/McpJsonRpcClient.kt) |
+| **Context Budget** | Sliding window keeping System Prompt + Initial Task + last `N` turns (soft cap `24,000` chars) and pure-Kotlin JSON whitespace compaction + `[truncated]` cap | [`ContextBudgetManager.kt`](app/src/main/java/com/example/network/ContextBudgetManager.kt) |
+| **Multi-Key Rotation** | Multi-line API key input rotating automatically to the next key on HTTP `429` before falling back to `Retry-After` / `retryDelay` exponential backoff | [`HttpClients.kt`](app/src/main/java/com/example/network/HttpClients.kt) |
+| **Gemini Tool Signatures** | Preserves raw `tool_calls` JSON objects including `extra_content.google.thought_signature` when replaying assistant turns in OpenAI-compatible mode | [`OpenAiLlmClient.kt`](app/src/main/java/com/example/network/OpenAiLlmClient.kt) |
+| **Capability Gating** | `ModelCapabilityInspector` exposes and transmits `reasoning_effort`, Anthropic `thinking.budget_tokens`, or `ThinkingLevel` strictly for models that support them | [`ProviderCatalog.kt`](app/src/main/java/com/example/model/ProviderCatalog.kt) |
+| **Live Key Discovery** | Detects unambiguous key prefixes (`sk-ant-`, `gsk_`, `sk-or-`, `xai-`, `AIza`, `sk-proj-`, Zhipu format) and probes live `/models` endpoints across mirrors | [`OpenAiLlmClient.kt`](app/src/main/java/com/example/network/OpenAiLlmClient.kt) |
+| **Instant Cold Start** | Window splash drawable synced to `#0D0F12` with async background Firebase App Check initialization off the main thread | [`AppCheckInitializer.kt`](app/src/main/java/com/example/firebase/AppCheckInitializer.kt) |
+| **Strict EN / AR Locale** | Dedicated language switcher in Settings with isolated English/Arabic string tables, `LayoutDirection` adaptation, and technical term preservation | [`AppStrings.kt`](app/src/main/java/com/example/ui/i18n/AppStrings.kt) |
+
+---
+
+## Supported Providers & Protocols
+
+All 13 provider presets are accessible through a unified searchable modal picker in Settings:
+
+| Provider | Protocol | Default Endpoint | Key Prefix / Notes |
+| :--- | :--- | :--- | :--- |
+| **OpenAI** | `OPENAI_COMPATIBLE` | `https://api.openai.com/v1` | `sk-proj-` / `reasoning_effort` on `o1`, `o3`, `o4`, `gpt-5` |
+| **Claude (Anthropic)** | `ANTHROPIC_MESSAGES` | `https://api.anthropic.com/v1` | `sk-ant-` / native `/v1/messages` & `thinking.budget_tokens` |
+| **Groq** | `OPENAI_COMPATIBLE` | `https://api.groq.com/openai/v1` | `gsk_` / `reasoning_effort` on `qwen3` and `gpt-oss` |
+| **DeepSeek** | `OPENAI_COMPATIBLE` | `https://api.deepseek.com` | Live `/models` probe for shared `sk-` keys |
+| **Qwen (DashScope)** | `OPENAI_COMPATIBLE` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | Includes CN mirror fallback |
+| **GLM (Zhipu AI)** | `OPENAI_COMPATIBLE` | `https://open.bigmodel.cn/api/paas/v4` | Auto-detected `<hex>.<secret>` key format |
+| **Kimi (Moonshot)** | `OPENAI_COMPATIBLE` | `https://api.moonshot.ai/v1` | Includes `.cn` mirror fallback |
+| **OpenRouter** | `OPENAI_COMPATIBLE` | `https://openrouter.ai/api/v1` | `sk-or-` |
+| **Mistral AI** | `OPENAI_COMPATIBLE` | `https://api.mistral.ai/v1` | Live `/models` discovery |
+| **xAI (Grok)** | `OPENAI_COMPATIBLE` | `https://api.x.ai/v1` | `xai-` / `reasoning_effort` on `grok-3-mini` |
+| **Gemini (API Key)** | `OPENAI_COMPATIBLE` | `https://generativelanguage.googleapis.com/v1beta/openai` | `AIza` / preserves `thought_signature` |
+| **Gemini 4 Carbon** | `GEMINI_HIGH_THINKING` | Firebase AI Logic | Zero API key required; optional pre-execution planning |
+| **Custom / Ollama** | `OPENAI_COMPATIBLE` | `http://127.0.0.1:11434/v1` | Local or self-hosted OpenAI-compatible servers |
+
+---
+
+## Repository Structure
+
+```text
+.
+├── .github/workflows/build-apk.yml       # CI pipeline: unit tests + debug APK artifact
+├── app/
+│   ├── build.gradle.kts                  # AGP 9.1.1, Compose BOM, DataStore, OkHttp, Firebase AI
+│   └── src/
+│       ├── main/java/com/example/
+│       │   ├── ai/                       # GeminiThinkingClient (Firebase AI Logic + fallback)
+│       │   ├── data/                     # SettingsRepository (DataStore Preferences)
+│       │   ├── firebase/                 # Non-blocking App Check initialization
+│       │   ├── model/                    # AgentModels, ProviderCatalog, ModelCapabilityInspector
+│       │   ├── network/                  # McpJsonRpcClient, OpenAiLlmClient, AnthropicLlmClient,
+│       │   │                             # HttpClients (429 key rotation), ContextBudgetManager
+│       │   ├── ui/
+│       │   │   ├── components/           # TopBar, StepCard, ToolsPanel, CalmErrorCard
+│       │   │   ├── i18n/                 # Strict English & Arabic string resources
+│       │   │   ├── screens/              # AgentConsoleScreen, SettingsScreen, SettingsComponents
+│       │   │   └── theme/                # Matte obsidian palette, shapes, typography
+│       │   ├── viewmodel/                # AgentViewModel (multi-step execution loop)
+│       │   └── MainActivity.kt           # Edge-to-edge host + instant splash handoff
+│       └── test/java/com/example/        # JVM unit tests (BridgeNetworkUnitTest, ExampleUnitTest)
+├── gradle/libs.versions.toml             # Centralized dependency catalog
+└── .env.example                          # Secrets Gradle Plugin template
+```
+
+---
+
+## Connecting to Godot 4 MCP
+
+When running Godot 4 and its MCP HTTP server on your workstation (`127.0.0.1:8765`), forward the port to your Android device or emulator over ADB:
+
+```bash
+adb reverse tcp:8765 tcp:8765
+```
+
+1. Open **Settings** inside the app and verify **Godot MCP URL** is set to `http://127.0.0.1:8765`.
+2. Tap the provider card to select a provider, paste one or more API keys (one per line for automatic `429` rotation), and tap **Verify & Load Models**.
+3. Tap **Test Connection** to verify both Godot `tools/list` discovery and the selected LLM endpoint before running prompts.
+
+---
+
+## Build, Testing & CI
+
+### Run JVM Unit Tests
+
+```bash
+./gradlew :app:testDebugUnitTest --tests "com.example.BridgeNetworkUnitTest" --tests "com.example.ExampleUnitTest"
+```
+
+### Build Debug APK Locally
+
+Ensure `.env` exists (copy from `.env.example`) before assembling:
+
+```bash
+cp -n .env.example .env
+./gradlew :app:assembleDebug
+```
+
+Output APK path: `app/build/outputs/apk/debug/app-debug.apk` (`applicationId = com.aistudio.godotmcp.x7k9m2`).
+
+### GitHub Actions Workflow
+
+Every push or pull request targeting `main` or `master` (as well as manual `workflow_dispatch`) triggers [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml), which:
+
+1. Decodes `debug.keystore` (or generates an ephemeral CI debug keystore if absent).
+2. Runs the JVM unit test suite (`BridgeNetworkUnitTest`, `ExampleUnitTest`).
+3. Assembles `:app:assembleDebug` and uploads `godot-mcp-debug-apk` as a workflow artifact.

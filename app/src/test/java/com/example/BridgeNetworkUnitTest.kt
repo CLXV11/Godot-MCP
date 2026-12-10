@@ -5,10 +5,17 @@ import com.example.model.ApiKeyDetector
 import com.example.model.ApiProtocol
 import com.example.model.AppLanguage
 import com.example.model.LlmProviderPreset
+import com.example.model.ModelCapabilityInspector
 import com.example.model.TokenUsage
 import com.example.network.AnthropicLlmClient
+import com.example.network.AnthropicMessage
+import com.example.network.AnthropicToolResultItem
+import com.example.network.AnthropicToolUse
+import com.example.network.ContextBudgetManager
 import com.example.network.HttpClients
 import com.example.network.OpenAiLlmClient
+import com.example.network.OpenAiMessage
+import com.example.network.OpenAiToolCall
 import com.example.ui.i18n.stringsFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -185,12 +192,119 @@ class BridgeNetworkUnitTest {
     @Test
     fun `openai tool call retains raw provider metadata such as gemini thought signature`() {
         val raw = """{"id":"call_1","type":"function","function":{"name":"get_scene","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig_xyz"}}}"""
-        val tc = com.example.network.OpenAiToolCall(
+        val tc = OpenAiToolCall(
             id = "call_1",
             name = "get_scene",
             argumentsJson = "{}",
             rawToolCallJson = raw
         )
         assertTrue(tc.rawToolCallJson?.contains("thought_signature") == true)
+    }
+
+    @Test
+    fun `tool output minifier strips json whitespace and truncates beyond limit`() {
+        val prettyJson = """
+            {
+              "scene" : "res://main.tscn",
+              "node_label" : "Player Character 2D",
+              "children" : [ "Sprite2D", "CollisionShape2D" ]
+            }
+        """.trimIndent()
+        val compacted = ContextBudgetManager.minifyAndTruncateToolOutput(prettyJson, maxChars = 2000)
+        assertEquals(
+            """{"scene":"res://main.tscn","node_label":"Player Character 2D","children":["Sprite2D","CollisionShape2D"]}""",
+            compacted
+        )
+
+        val oversized = "{\"blob\":\"" + "x".repeat(3500) + "\"}"
+        val truncated = ContextBudgetManager.minifyAndTruncateToolOutput(oversized, maxChars = 2000)
+        assertTrue(truncated.length <= 2000)
+        assertTrue(truncated.endsWith("[truncated]"))
+    }
+
+    @Test
+    fun `sliding window preserves system and user task plus only recent turns`() {
+        val messages = mutableListOf<OpenAiMessage>(
+            OpenAiMessage.System("System rules"),
+            OpenAiMessage.User("Initial task")
+        )
+        for (turn in 1..7) {
+            val callId = "call_$turn"
+            messages.add(
+                OpenAiMessage.Assistant(
+                    content = null,
+                    toolCalls = listOf(OpenAiToolCall(id = callId, name = "tool_$turn", argumentsJson = "{}"))
+                )
+            )
+            messages.add(
+                OpenAiMessage.ToolResult(
+                    toolCallId = callId,
+                    name = "tool_$turn",
+                    content = "result_$turn"
+                )
+            )
+        }
+
+        val windowed = ContextBudgetManager.applyOpenAiSlidingWindow(messages, maxRecentTurns = 4)
+        // Expected: System + User + 4 * (Assistant + ToolResult) = 10 items
+        assertEquals(10, windowed.size)
+        assertEquals("System rules", (windowed[0] as OpenAiMessage.System).content)
+        assertEquals("Initial task", (windowed[1] as OpenAiMessage.User).content)
+        assertEquals("tool_4", (windowed[2] as OpenAiMessage.Assistant).toolCalls.first().name)
+        assertEquals("result_7", (windowed.last() as OpenAiMessage.ToolResult).content)
+
+        val anthropicMsgs = mutableListOf<AnthropicMessage>(AnthropicMessage.UserText("Initial task"))
+        for (turn in 1..6) {
+            anthropicMsgs.add(
+                AnthropicMessage.AssistantTurn(
+                    text = null,
+                    toolUses = listOf(AnthropicToolUse("tu_$turn", "tool_$turn", "{}"))
+                )
+            )
+            anthropicMsgs.add(
+                AnthropicMessage.UserToolResults(
+                    listOf(AnthropicToolResultItem("tu_$turn", "res_$turn", false))
+                )
+            )
+        }
+        val anthWindowed = ContextBudgetManager.applyAnthropicSlidingWindow(anthropicMsgs, maxRecentTurns = 4)
+        // Expected: UserText + 4 * (AssistantTurn + UserToolResults) = 9 items
+        assertEquals(9, anthWindowed.size)
+        assertEquals("Initial task", (anthWindowed[0] as AnthropicMessage.UserText).text)
+        assertEquals("tool_3", (anthWindowed[1] as AnthropicMessage.AssistantTurn).toolUses.first().name)
+    }
+
+    @Test
+    fun `multi-line api keys parse cleanly and model capabilities detect reasoning support accurately`() {
+        val settings = AgentSettings(
+            apiKey = "  sk-key-one  \n\nsk-key-two\nsk-key-one\n  sk-key-three  "
+        )
+        assertEquals(listOf("sk-key-one", "sk-key-two", "sk-key-three"), settings.parsedApiKeys())
+        assertEquals("sk-key-one", settings.primaryApiKey())
+
+        assertTrue(
+            ModelCapabilityInspector.inspect(LlmProviderPreset.ANTHROPIC, "claude-sonnet-4-20250514")
+                .supportsAnthropicThinking
+        )
+        assertTrue(
+            ModelCapabilityInspector.inspect(LlmProviderPreset.OPENAI, "o3-mini")
+                .supportsReasoningEffort
+        )
+        assertTrue(
+            ModelCapabilityInspector.inspect(LlmProviderPreset.GEMINI_BYOK, "gemini-2.5-flash")
+                .hasAdjustableThinkingOrEffort
+        )
+        assertTrue(
+            ModelCapabilityInspector.inspect(LlmProviderPreset.GEMINI_HIGH_THINKING, "gemini-4-carbon")
+                .supportsGeminiThinkingLevel
+        )
+        assertFalse(
+            ModelCapabilityInspector.inspect(LlmProviderPreset.OPENAI, "gpt-4o-mini")
+                .hasAdjustableThinkingOrEffort
+        )
+        assertFalse(
+            ModelCapabilityInspector.inspect(LlmProviderPreset.GROQ, "llama-3.3-70b-versatile")
+                .hasAdjustableThinkingOrEffort
+        )
     }
 }

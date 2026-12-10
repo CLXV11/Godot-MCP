@@ -7,7 +7,9 @@ import com.example.model.DiscoveredModel
 import com.example.model.KeyVerificationResult
 import com.example.model.LlmProviderPreset
 import com.example.model.McpTool
+import com.example.model.ModelCapabilityInspector
 import com.example.model.RateLimitInfo
+import com.example.model.ReasoningEffort
 import com.example.model.TokenUsage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -70,22 +72,28 @@ class OpenAiLlmClient(
     suspend fun fetchModels(
         baseUrl: String,
         apiKey: String,
-        userAgent: String
+        userAgent: String,
+        startingKeyIndex: Int = 0,
+        onKeyRotated: (Int) -> Unit = {}
     ): ModelsFetchOutcome = withContext(Dispatchers.IO) {
         val modelsUrl = resolveModelsUrl(baseUrl)
+        val keys = apiKey.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
         try {
             var latestRateLimit: RateLimitInfo? = null
-            val result = HttpClients.executeWithRateLimitRetry(
+            val result = HttpClients.executeWithKeyRotationAndRetry(
                 client = client,
-                requestBuilder = {
+                apiKeys = keys,
+                startingKeyIndex = startingKeyIndex,
+                onKeyRotated = onKeyRotated,
+                requestBuilder = { activeKey ->
                     val requestBuilder = Request.Builder()
                         .url(modelsUrl)
                         .get()
                         .header("User-Agent", userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
                         .header("Accept", "application/json")
 
-                    if (apiKey.isNotBlank()) {
-                        requestBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+                    if (activeKey.isNotBlank()) {
+                        requestBuilder.header("Authorization", "Bearer $activeKey")
                     }
                     requestBuilder.build()
                 },
@@ -128,8 +136,8 @@ class OpenAiLlmClient(
     }
 
     /**
-     * Verifies an API key (or custom local server) against live /models endpoints.
-     * Never invents fake models; reports exact discovered models and HTTP failures.
+     * Verifies API key(s) (or custom local server) against live /models endpoints.
+     * Supports multi-line keys (rotates on HTTP 429 automatically).
      */
     suspend fun verifyKeyAndDiscoverModels(
         apiKey: String,
@@ -138,7 +146,8 @@ class OpenAiLlmClient(
         userAgent: String,
         anthropicClient: AnthropicLlmClient
     ): KeyVerificationResult = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey.trim()
+        val cleanKey = ApiKeyDetector.firstKeyFromInput(apiKey)
+        val allKeysRaw = apiKey.trim()
         val cleanBase = customBaseUrl.trim()
 
         if (cleanKey.isEmpty()) {
@@ -184,10 +193,10 @@ class OpenAiLlmClient(
             )
         }
 
-        val exactPreset = ApiKeyDetector.detectExactPreset(cleanKey)
+        val exactPreset = ApiKeyDetector.detectExactPreset(allKeysRaw)
         if (preferredPreset == LlmProviderPreset.CUSTOM && exactPreset == null && cleanBase.isNotBlank()) {
             try {
-                val outcome = fetchModels(cleanBase, cleanKey, userAgent)
+                val outcome = fetchModels(cleanBase, allKeysRaw, userAgent)
                 return@withContext KeyVerificationResult(
                     isSuccess = true,
                     matchedPreset = LlmProviderPreset.CUSTOM,
@@ -202,11 +211,11 @@ class OpenAiLlmClient(
                     }
                 )
             } catch (_: Exception) {
-                // Fall through to standard candidate probing if custom endpoint failed
+                // Fall through to standard candidate probing
             }
         }
 
-        val candidates = ApiKeyDetector.candidatePresetsForProbe(cleanKey, preferredPreset)
+        val candidates = ApiKeyDetector.candidatePresetsForProbe(allKeysRaw, preferredPreset)
         val probeErrors = mutableListOf<String>()
 
         for (preset in candidates) {
@@ -223,9 +232,9 @@ class OpenAiLlmClient(
             for (url in urlsToTry) {
                 try {
                     val outcome = if (preset.protocol == ApiProtocol.ANTHROPIC_MESSAGES) {
-                        anthropicClient.fetchModels(url, cleanKey, userAgent)
+                        anthropicClient.fetchModels(url, allKeysRaw, userAgent)
                     } else {
-                        fetchModels(url, cleanKey, userAgent)
+                        fetchModels(url, allKeysRaw, userAgent)
                     }
 
                     val singleTarget = candidates.size == 1 && url == cleanBase
@@ -262,41 +271,47 @@ class OpenAiLlmClient(
         )
     }
 
-    suspend fun testConnection(settings: AgentSettings): String = withContext(Dispatchers.IO) {
-        val outcome = fetchModels(
-            baseUrl = settings.llmBaseUrl,
-            apiKey = settings.apiKey,
-            userAgent = settings.userAgent
-        )
-        if (outcome.modelsListSupported) {
-            "Connected (${outcome.models.size} models listed)"
-        } else {
-            "Server reachable at ${resolveChatCompletionsUrl(settings.llmBaseUrl)} (/models not exposed)"
-        }
-    }
-
     suspend fun createChatCompletion(
         settings: AgentSettings,
         messages: List<OpenAiMessage>,
-        tools: List<McpTool>
+        tools: List<McpTool>,
+        startingKeyIndex: Int = 0,
+        onKeyRotated: (Int) -> Unit = {}
     ): OpenAiChatTurnResult = withContext(Dispatchers.IO) {
         val endpoint = resolveChatCompletionsUrl(settings.llmBaseUrl)
+        val modelId = settings.modelName.trim().ifBlank { AgentSettings.DEFAULT_MODEL_NAME }
+        val caps = ModelCapabilityInspector.inspect(settings.providerPreset, modelId)
+
         val payload = JSONObject().apply {
-            put("model", settings.modelName.trim().ifBlank { AgentSettings.DEFAULT_MODEL_NAME })
+            put("model", modelId)
             put("messages", buildMessagesArray(messages))
             if (tools.isNotEmpty()) {
                 put("tools", buildToolsArray(tools))
                 put("tool_choice", "auto")
             }
+            if (caps.supportsReasoningEffort && settings.reasoningEffort != ReasoningEffort.AUTO) {
+                val effortVal = if (settings.reasoningEffort == ReasoningEffort.NONE && !caps.supportsDisableThinking) {
+                    ReasoningEffort.LOW.apiValue
+                } else {
+                    settings.reasoningEffort.apiValue
+                }
+                if (effortVal != null) {
+                    put("reasoning_effort", effortVal)
+                }
+            }
         }
 
         val payloadJson = payload.toString()
+        val keys = settings.parsedApiKeys()
         var latestRateLimit: RateLimitInfo? = null
 
         val callResult = try {
-            HttpClients.executeWithRateLimitRetry(
+            HttpClients.executeWithKeyRotationAndRetry(
                 client = client,
-                requestBuilder = {
+                apiKeys = keys,
+                startingKeyIndex = startingKeyIndex,
+                onKeyRotated = onKeyRotated,
+                requestBuilder = { activeKey ->
                     val requestBuilder = Request.Builder()
                         .url(endpoint)
                         .post(payloadJson.toRequestBody(jsonMediaType))
@@ -304,8 +319,8 @@ class OpenAiLlmClient(
                         .header("Accept", "application/json")
                         .header("User-Agent", settings.userAgent.ifBlank { AgentSettings.DEFAULT_USER_AGENT })
 
-                    if (settings.apiKey.isNotBlank()) {
-                        requestBuilder.header("Authorization", "Bearer ${settings.apiKey.trim()}")
+                    if (activeKey.isNotBlank()) {
+                        requestBuilder.header("Authorization", "Bearer $activeKey")
                     }
                     requestBuilder.build()
                 },
