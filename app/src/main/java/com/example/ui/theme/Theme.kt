@@ -9,15 +9,15 @@ import androidx.compose.ui.unit.dp
 
 private val GodotMcpDarkColorScheme = darkColorScheme(
     primary = AccentIndigo,
-    onPrimary = TextPrimary,
+    onPrimary = TextOnBlue,
     primaryContainer = AccentIndigoMuted,
     onPrimaryContainer = TextPrimary,
     secondary = StatusOnline,
-    onSecondary = TextPrimary,
+    onSecondary = TextOnBlue,
     secondaryContainer = StatusOnlineBg,
     onSecondaryContainer = TextPrimary,
     tertiary = AccentThinking,
-    onTertiary = BgCanvas,
+    onTertiary = TextOnBlue,
     tertiaryContainer = SurfaceThinkingBg,
     onTertiaryContainer = TextPrimary,
     background = BgCanvas,
@@ -33,17 +33,17 @@ private val GodotMcpDarkColorScheme = darkColorScheme(
     outline = BorderHairline,
     outlineVariant = BorderSubtle,
     error = StatusError,
-    onError = TextPrimary,
+    onError = TextOnBlue,
     errorContainer = StatusErrorBg,
     onErrorContainer = TextPrimary
 )
 
 private val AppShapes = Shapes(
-    extraSmall = RoundedCornerShape(4.dp),
-    small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(10.dp),
-    large = RoundedCornerShape(14.dp),
-    extraLarge = RoundedCornerShape(20.dp)
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(26.dp)
 )
 
 @Composable

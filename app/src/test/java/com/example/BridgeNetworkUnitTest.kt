@@ -1,11 +1,17 @@
 package com.example
 
 import com.example.model.AgentSettings
+import com.example.model.AgentStep
 import com.example.model.ApiKeyDetector
 import com.example.model.ApiProtocol
 import com.example.model.AppLanguage
+import com.example.model.AttachmentLimits
+import com.example.model.ChatAttachment
+import com.example.model.LanguageDetection
 import com.example.model.LlmProviderPreset
 import com.example.model.ModelCapabilityInspector
+import com.example.model.StepStatus
+import com.example.model.StepType
 import com.example.model.TokenUsage
 import com.example.model.ToolFailureTracker
 import com.example.network.AnthropicLlmClient
@@ -17,6 +23,7 @@ import com.example.network.HttpClients
 import com.example.network.OpenAiLlmClient
 import com.example.network.OpenAiMessage
 import com.example.network.OpenAiToolCall
+import com.example.service.ConversationMemoryBuilder
 import com.example.ui.i18n.stringsFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -399,4 +406,152 @@ class BridgeNetworkUnitTest {
         assertTrue(arabicCharRegex.containsMatchIn(ar.backgroundNotifTitle))
         assertTrue(arabicCharRegex.containsMatchIn(ar.backgroundNotifRunning(2, 10, "edit_node")))
     }
+
+    @Test
+    fun `conversation memory builder extracts prior turns with tool findings and attachments`() {
+        val steps = listOf(
+            AgentStep(
+                id = "step_0",
+                stepNumber = 0,
+                type = StepType.USER_PROMPT,
+                title = "Prompt",
+                body = "افحص أخطاء المشروع",
+                attachments = listOf(
+                    ChatAttachment(
+                        id = "att1",
+                        name = "screenshot.png",
+                        mimeType = "image/png",
+                        sizeBytes = 2048,
+                        isImage = true,
+                        localPath = "/tmp/screenshot.png"
+                    )
+                )
+            ),
+            AgentStep(
+                id = "step_1",
+                stepNumber = 1,
+                type = StepType.TOOL_CALL,
+                title = "get_errors",
+                toolName = "get_errors",
+                argumentsJson = """{"scope":"all"}""",
+                body = "Found 2 GDScript errors in player.gd",
+                status = StepStatus.SUCCESS
+            ),
+            AgentStep(
+                id = "step_2",
+                stepNumber = 2,
+                type = StepType.ASSISTANT_FINAL,
+                title = "Final",
+                body = "تم فحص المشروع ووجدت خطأين في ملف player.gd."
+            )
+        )
+
+        val turns = ConversationMemoryBuilder.extractPriorTurns(steps)
+        assertEquals(1, turns.size)
+        assertTrue(turns[0].userPromptText.contains("افحص أخطاء المشروع"))
+        assertTrue(turns[0].userPromptText.contains("screenshot.png"))
+        assertTrue(turns[0].assistantDigestText.contains("get_errors"))
+        assertTrue(turns[0].assistantDigestText.contains("Found 2 GDScript errors"))
+        assertTrue(turns[0].assistantDigestText.contains("player.gd"))
+
+        val openAiMsgs = ConversationMemoryBuilder.toOpenAiHistoryMessages(turns)
+        assertEquals(2, openAiMsgs.size)
+        assertTrue(openAiMsgs[0] is OpenAiMessage.User)
+        assertTrue(openAiMsgs[1] is OpenAiMessage.Assistant)
+
+        val anthMsgs = ConversationMemoryBuilder.toAnthropicHistoryMessages(turns)
+        assertEquals(2, anthMsgs.size)
+        assertTrue(anthMsgs[0] is AnthropicMessage.UserText)
+        assertTrue(anthMsgs[1] is AnthropicMessage.AssistantTurn)
+    }
+
+    @Test
+    fun `multi-turn sliding window preserves prior conversation turns alongside latest task`() {
+        val openAiMessages = mutableListOf<OpenAiMessage>(
+            OpenAiMessage.System("System rules"),
+            OpenAiMessage.User("Turn 1: check scene"),
+            OpenAiMessage.Assistant(content = "Turn 1 summary: found missing collider"),
+            OpenAiMessage.User("Turn 2: tell me what you found")
+        )
+        for (idx in 1..6) {
+            val id = "call_$idx"
+            openAiMessages.add(
+                OpenAiMessage.Assistant(
+                    content = null,
+                    toolCalls = listOf(OpenAiToolCall(id = id, name = "inspect_$idx", argumentsJson = "{}"))
+                )
+            )
+            openAiMessages.add(OpenAiMessage.ToolResult(toolCallId = id, name = "inspect_$idx", content = "ok_$idx"))
+        }
+
+        val windowedOpenAi = ContextBudgetManager.applyOpenAiSlidingWindow(openAiMessages, maxRecentTurns = 3)
+        // Expected: System + Turn1 User + Turn1 Assistant + Turn2 User + 3*(Assistant + ToolResult) = 10
+        assertEquals(10, windowedOpenAi.size)
+        assertEquals("Turn 1: check scene", (windowedOpenAi[1] as OpenAiMessage.User).content)
+        assertEquals("Turn 1 summary: found missing collider", (windowedOpenAi[2] as OpenAiMessage.Assistant).content)
+        assertEquals("Turn 2: tell me what you found", (windowedOpenAi[3] as OpenAiMessage.User).content)
+        assertEquals("inspect_4", (windowedOpenAi[4] as OpenAiMessage.Assistant).toolCalls.first().name)
+
+        val anthMessages = mutableListOf<AnthropicMessage>(
+            AnthropicMessage.UserText("Turn 1: check scripts"),
+            AnthropicMessage.AssistantTurn(text = "Turn 1 summary: 1 error", toolUses = emptyList()),
+            AnthropicMessage.UserText("Turn 2: explain the error")
+        )
+        for (idx in 1..5) {
+            anthMessages.add(
+                AnthropicMessage.AssistantTurn(
+                    text = null,
+                    toolUses = listOf(AnthropicToolUse("tu_$idx", "scan_$idx", "{}"))
+                )
+            )
+            anthMessages.add(
+                AnthropicMessage.UserToolResults(listOf(AnthropicToolResultItem("tu_$idx", "ok_$idx", false)))
+            )
+        }
+        val windowedAnth = ContextBudgetManager.applyAnthropicSlidingWindow(anthMessages, maxRecentTurns = 2)
+        // Expected: Turn1 User + Turn1 Assistant + Turn2 User + 2*(Assistant + ToolResult) = 7
+        assertEquals(7, windowedAnth.size)
+        assertEquals("Turn 1: check scripts", (windowedAnth[0] as AnthropicMessage.UserText).text)
+        assertEquals("Turn 1 summary: 1 error", (windowedAnth[1] as AnthropicMessage.AssistantTurn).text)
+        assertEquals("Turn 2: explain the error", (windowedAnth[2] as AnthropicMessage.UserText).text)
+    }
+
+    @Test
+    fun `attachment limits, size formatting, language detection, and arabic grammar rules are accurate`() {
+        assertEquals(5, AttachmentLimits.MAX_IMAGES_PER_MESSAGE)
+        assertEquals(100L * 1024L * 1024L, AttachmentLimits.MAX_FILE_SIZE_BYTES)
+
+        val small = ChatAttachment("1", "a.txt", "text/plain", 512, false, "/a")
+        val kb = ChatAttachment("2", "b.gd", "text/plain", 4096, false, "/b")
+        val mb = ChatAttachment("3", "c.zip", "application/zip", 5L * 1024L * 1024L, false, "/c")
+        assertEquals("512 B", small.formattedSize())
+        assertEquals("4 KB", kb.formattedSize())
+        assertEquals("5.0 MB", mb.formattedSize())
+
+        assertTrue(LanguageDetection.containsArabic("افحص الأخطاء في المشروع"))
+        assertFalse(LanguageDetection.containsArabic("Check all project errors"))
+
+        val ar = stringsFor(AppLanguage.ARABIC)
+        assertEquals("MCP · 0 أداة", ar.mcpToolsCount(0))
+        assertEquals("MCP · أداة واحدة", ar.mcpToolsCount(1))
+        assertEquals("MCP · أداتان", ar.mcpToolsCount(2))
+        assertEquals("MCP · 5 أدوات", ar.mcpToolsCount(5))
+        assertEquals("MCP · 12 أداة", ar.mcpToolsCount(12))
+
+        assertEquals("مفتاح واحد جاهز", ar.keysCountBadge(1))
+        assertEquals("مفتاحان جاهزان", ar.keysCountBadge(2))
+        assertEquals("4 مفاتيح جاهزة", ar.keysCountBadge(4))
+        assertEquals("11 مفتاحاً جاهزاً", ar.keysCountBadge(11))
+
+        assertEquals("نافذة السياق: آخر دورة واحدة", ar.contextTurnsLabel(1))
+        assertEquals("نافذة السياق: آخر دورتين", ar.contextTurnsLabel(2))
+        assertEquals("نافذة السياق: آخر 4 دورات", ar.contextTurnsLabel(4))
+        assertEquals("نافذة السياق: آخر 12 دورة", ar.contextTurnsLabel(12))
+
+        assertEquals("طلب واحد متبقٍ", ar.rateLimitRemaining(1))
+        assertEquals("طلبان متبقيان", ar.rateLimitRemaining(2))
+        assertEquals("5 طلبات متبقية", ar.rateLimitRemaining(5))
+        assertEquals("15 طلباً متبقياً", ar.rateLimitRemaining(15))
+    }
 }
+

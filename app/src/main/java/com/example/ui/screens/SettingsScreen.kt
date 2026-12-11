@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,11 +28,15 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -41,7 +46,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -57,27 +61,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.model.AgentConsoleUiState
 import com.example.model.AgentSettings
 import com.example.model.ApiKeyDetector
 import com.example.model.ApiProtocol
 import com.example.model.AppLanguage
-import com.example.model.LlmProviderPreset
 import com.example.model.ModelCapabilityInspector
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.i18n.localizedMcpSummary
 import com.example.ui.theme.AccentIndigo
+import com.example.ui.theme.AccentIndigoBorder
+import com.example.ui.theme.AccentIndigoMuted
 import com.example.ui.theme.AccentThinking
 import com.example.ui.theme.BgCanvas
+import com.example.ui.theme.BorderHairline
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.StatusOnline
-import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
@@ -144,7 +151,6 @@ fun SettingsScreen(
         savedBanner = false
     }
 
-    // Immediate prefix hint & debounced real API verification when first key changes
     val detectedPrefixPreset = remember(apiKey) { ApiKeyDetector.detectExactPreset(apiKey) }
     val parsedKeyCount = remember(apiKey) {
         apiKey.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().count()
@@ -177,72 +183,59 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(BgCanvas)
     ) {
-        Column(
+        // Flush obsidian header with centered title and 38dp circular dark pills
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .background(BgCanvas)
                 .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(horizontal = 8.dp, vertical = 8.dp)
         ) {
-            Row(
+            SettingsCircularIconButton(
+                icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                contentDescription = strings.navigateBackDesc,
+                onClick = onBack,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("settings_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = strings.navigateBackDesc,
-                            tint = TextPrimary
-                        )
-                    }
-                    Text(
-                        text = strings.settingsTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary
-                    )
-                }
+                    .align(Alignment.CenterStart)
+                    .testTag("settings_back_button")
+            )
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = {
-                            onResetDefaults()
-                            savedBanner = false
-                        },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("reset_defaults_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.RestartAlt,
-                            contentDescription = strings.resetDefaults,
-                            tint = TextSecondary
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            onSaveSettings(currentEditedSettings())
-                            savedBanner = true
-                        },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("save_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Check,
-                            contentDescription = strings.saveSettings,
-                            tint = AccentIndigo
-                        )
-                    }
-                }
+            Text(
+                text = strings.settingsTitle,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = TextPrimary,
+                modifier = Modifier.align(Alignment.Center)
+            )
+
+            Row(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SettingsCircularIconButton(
+                    icon = Icons.Outlined.RestartAlt,
+                    contentDescription = strings.resetDefaults,
+                    tint = TextSecondary,
+                    onClick = {
+                        onResetDefaults()
+                        savedBanner = false
+                    },
+                    modifier = Modifier.testTag("reset_defaults_button")
+                )
+                SettingsCircularIconButton(
+                    icon = Icons.Outlined.Check,
+                    contentDescription = strings.saveSettings,
+                    tint = AccentIndigo,
+                    containerColor = AccentIndigoMuted,
+                    onClick = {
+                        onSaveSettings(currentEditedSettings())
+                        savedBanner = true
+                    },
+                    modifier = Modifier.testTag("save_settings_button")
+                )
             }
-            HorizontalDivider(thickness = 1.dp, color = BorderSubtle)
         }
 
         Box(
@@ -258,22 +251,32 @@ fun SettingsScreen(
                     .verticalScroll(rememberScrollState())
                     .imePadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                // Language Switcher (exclusively inside Settings)
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Language Card
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionLabel(strings.sectionLanguage)
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = SurfaceCard,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    GroupedSettingsCard {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Language,
+                                contentDescription = null,
+                                tint = TextPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = strings.sectionLanguage,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = TextPrimary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             SegmentedTab(
                                 label = AppLanguage.ENGLISH.nativeLabel,
@@ -295,16 +298,49 @@ fun SettingsScreen(
                     }
                 }
 
-                HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle)
+                // Connection & Provider Card
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionLabel(strings.sectionConnection)
+                    GroupedSettingsCard {
+                        SelectedProviderRow(
+                            selectedPreset = providerPreset,
+                            activeModelName = modelName,
+                            onClick = { showProviderPicker = true }
+                        )
+                        if (providerPreset.protocol == ApiProtocol.GEMINI_HIGH_THINKING) {
+                            Text(
+                                text = strings.firebaseModeActiveHint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AccentThinking
+                            )
+                        }
 
-                // Diagnostics Section
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        SectionLabel(strings.sectionConnection)
+                        HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle)
+
+                        val mcpSummary = strings.localizedMcpSummary(
+                            state = state.mcpStatus.state,
+                            toolsCount = state.availableTools.size,
+                            rawSummary = state.mcpStatus.summary
+                        )
+                        SimpleStatusLine(
+                            label = strings.godotMcpLabel,
+                            status = state.mcpStatus.copy(summary = mcpSummary),
+                            icon = Icons.Outlined.Terminal
+                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle)
+                        SimpleStatusLine(
+                            label = strings.llmApiLabel,
+                            status = state.llmStatus,
+                            icon = Icons.Outlined.Hub
+                        )
+                        state.latestRateLimit?.remainingRequests?.let { rem ->
+                            Text(
+                                text = strings.rateLimitRemaining(rem),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
+                            )
+                        }
+
                         Button(
                             onClick = {
                                 onSaveSettings(currentEditedSettings())
@@ -316,79 +352,45 @@ fun SettingsScreen(
                                 containerColor = SurfaceElevated,
                                 contentColor = TextPrimary
                             ),
+                            border = BorderStroke(0.75.dp, BorderHairline),
                             modifier = Modifier
+                                .fillMaxWidth()
                                 .minimumInteractiveComponentSize()
                                 .testTag("test_connection_button")
                         ) {
                             if (state.isTestingConnection) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
+                                    modifier = Modifier.size(15.dp),
                                     strokeWidth = 2.dp,
                                     color = AccentIndigo
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.WifiTethering,
+                                    contentDescription = null,
+                                    tint = AccentIndigo,
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = strings.testConnection,
+                                text = if (state.isTestingConnection) strings.testingLabel else strings.testConnection,
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
                     }
-
-                    val mcpSummary = strings.localizedMcpSummary(
-                        state = state.mcpStatus.state,
-                        toolsCount = state.availableTools.size,
-                        rawSummary = state.mcpStatus.summary
-                    )
-                    SimpleStatusLine(
-                        label = strings.godotMcpLabel,
-                        status = state.mcpStatus.copy(summary = mcpSummary)
-                    )
-                    SimpleStatusLine(
-                        label = strings.llmApiLabel,
-                        status = state.llmStatus
-                    )
-                    state.latestRateLimit?.remainingRequests?.let { rem ->
-                        Text(
-                            text = strings.rateLimitRemaining(rem),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextMuted
-                        )
-                    }
                 }
 
-                HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle)
-
-                // Single Provider Card -> opens clean modal window picker
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SectionLabel(strings.sectionProvider)
-                    SelectedProviderCard(
-                        selectedPreset = providerPreset,
-                        activeModelName = modelName,
-                        onClick = { showProviderPicker = true }
-                    )
-                    if (providerPreset.protocol == ApiProtocol.GEMINI_HIGH_THINKING) {
-                        Text(
-                            text = strings.firebaseModeActiveHint,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = AccentThinking
-                        )
-                    }
-                }
-
-                HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle)
-
-                // Credentials, Key Auto-Detection & Live Discovered Models
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                // Credentials & Endpoints Card
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionLabel(strings.sectionEndpoints)
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GroupedSettingsCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = strings.apiKeyLabel,
                                     style = MaterialTheme.typography.labelMedium,
@@ -412,9 +414,10 @@ fun SettingsScreen(
                                 enabled = !state.isVerifyingKey,
                                 shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = SurfaceElevated,
+                                    containerColor = AccentIndigoMuted,
                                     contentColor = TextPrimary
                                 ),
+                                border = BorderStroke(0.75.dp, AccentIndigoBorder),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("verify_key_button")
@@ -492,7 +495,7 @@ fun SettingsScreen(
                                         )
                                     }
                                 },
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 colors = cleanFieldColors(),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -513,228 +516,228 @@ fun SettingsScreen(
                                 color = StatusOnline
                             )
                         }
-                    }
 
-                    state.keyVerificationStatus?.let { result ->
-                        KeyVerificationBanner(result = result)
-                    }
+                        state.keyVerificationStatus?.let { result ->
+                            KeyVerificationBanner(result = result)
+                        }
 
-                    if (state.discoveredModels.isNotEmpty()) {
-                        DiscoveredModelsPicker(
-                            models = state.discoveredModels,
-                            selectedModelId = modelName,
-                            filterText = modelFilter,
-                            onFilterChange = { modelFilter = it },
-                            onSelectModel = { picked ->
-                                modelName = picked
-                                savedBanner = false
-                                onSaveSettings(currentEditedSettings().copy(modelName = picked))
-                            }
-                        )
-                    } else if (providerPreset.requiresApiKey) {
-                        Text(
-                            text = strings.noModelsDiscoveredHint,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextMuted
-                        )
-                    }
+                        if (state.discoveredModels.isNotEmpty()) {
+                            DiscoveredModelsPicker(
+                                models = state.discoveredModels,
+                                selectedModelId = modelName,
+                                filterText = modelFilter,
+                                onFilterChange = { modelFilter = it },
+                                onSelectModel = { picked ->
+                                    modelName = picked
+                                    savedBanner = false
+                                    onSaveSettings(currentEditedSettings().copy(modelName = picked))
+                                }
+                            )
+                        } else if (providerPreset.requiresApiKey) {
+                            Text(
+                                text = strings.noModelsDiscoveredHint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted
+                            )
+                        }
 
-                    CleanMonoInput(
-                        label = strings.modelLabel,
-                        value = modelName,
-                        onValueChange = { modelName = it; savedBanner = false },
-                        placeholder = providerPreset.defaultModel,
-                        testTagName = "model_input"
-                    )
-
-                    if (providerPreset.protocol != ApiProtocol.GEMINI_HIGH_THINKING) {
                         CleanMonoInput(
-                            label = strings.llmBaseUrlLabel,
-                            value = llmBaseUrl,
-                            onValueChange = { llmBaseUrl = it; savedBanner = false },
-                            placeholder = providerPreset.defaultBaseUrl.ifBlank { AgentSettings.DEFAULT_LLM_BASE_URL },
-                            testTagName = "llm_base_url_input"
+                            label = strings.modelLabel,
+                            value = modelName,
+                            onValueChange = { modelName = it; savedBanner = false },
+                            placeholder = providerPreset.defaultModel,
+                            testTagName = "model_input"
                         )
-                    }
 
-                    CleanMonoInput(
-                        label = strings.mcpUrlLabel,
-                        value = mcpUrl,
-                        onValueChange = { mcpUrl = it; savedBanner = false },
-                        placeholder = AgentSettings.DEFAULT_MCP_URL,
-                        testTagName = "mcp_url_input"
-                    )
+                        if (providerPreset.protocol != ApiProtocol.GEMINI_HIGH_THINKING) {
+                            CleanMonoInput(
+                                label = strings.llmBaseUrlLabel,
+                                value = llmBaseUrl,
+                                onValueChange = { llmBaseUrl = it; savedBanner = false },
+                                placeholder = providerPreset.defaultBaseUrl.ifBlank { AgentSettings.DEFAULT_LLM_BASE_URL },
+                                testTagName = "llm_base_url_input"
+                            )
+                        }
 
-                    CleanMonoInput(
-                        label = strings.userAgentLabel,
-                        value = userAgent,
-                        onValueChange = { userAgent = it; savedBanner = false },
-                        placeholder = AgentSettings.DEFAULT_USER_AGENT,
-                        testTagName = "user_agent_input"
-                    )
-                }
+                        CleanMonoInput(
+                            label = strings.mcpUrlLabel,
+                            value = mcpUrl,
+                            onValueChange = { mcpUrl = it; savedBanner = false },
+                            placeholder = AgentSettings.DEFAULT_MCP_URL,
+                            testTagName = "mcp_url_input"
+                        )
 
-                HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle)
-
-                // Context Budget & Capability-Gated Reasoning Effort
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    SectionLabel(strings.sectionContextBudget)
-
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = strings.contextTurnsLabel(contextWindowTurns),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextPrimary
-                        )
-                        Text(
-                            text = strings.contextTurnsDesc,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextMuted
-                        )
-                        Slider(
-                            value = contextWindowTurns.toFloat(),
-                            onValueChange = {
-                                contextWindowTurns = it.roundToInt().coerceIn(
-                                    AgentSettings.MIN_CONTEXT_TURNS,
-                                    AgentSettings.MAX_CONTEXT_TURNS
-                                )
-                                savedBanner = false
-                            },
-                            valueRange = AgentSettings.MIN_CONTEXT_TURNS.toFloat()..AgentSettings.MAX_CONTEXT_TURNS.toFloat(),
-                            steps = AgentSettings.MAX_CONTEXT_TURNS - AgentSettings.MIN_CONTEXT_TURNS - 1,
-                            colors = SliderDefaults.colors(
-                                thumbColor = AccentIndigo,
-                                activeTrackColor = AccentIndigo,
-                                inactiveTrackColor = SurfaceElevated
-                            ),
-                            modifier = Modifier.testTag("context_window_turns_slider")
-                        )
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = strings.toolOutputLimitLabel(maxToolOutputChars),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextPrimary
-                        )
-                        Text(
-                            text = strings.toolOutputLimitDesc,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextMuted
-                        )
-                        Slider(
-                            value = maxToolOutputChars.toFloat(),
-                            onValueChange = { raw ->
-                                val stepped = ((raw / 500f).roundToInt() * 500)
-                                maxToolOutputChars = stepped.coerceIn(
-                                    AgentSettings.MIN_TOOL_OUTPUT_CHARS,
-                                    AgentSettings.MAX_TOOL_OUTPUT_CHARS_LIMIT
-                                )
-                                savedBanner = false
-                            },
-                            valueRange = AgentSettings.MIN_TOOL_OUTPUT_CHARS.toFloat()..AgentSettings.MAX_TOOL_OUTPUT_CHARS_LIMIT.toFloat(),
-                            colors = SliderDefaults.colors(
-                                thumbColor = AccentIndigo,
-                                activeTrackColor = AccentIndigo,
-                                inactiveTrackColor = SurfaceElevated
-                            ),
-                            modifier = Modifier.testTag("tool_output_limit_slider")
-                        )
-                    }
-
-                    if (modelCapabilities.hasAdjustableThinkingOrEffort) {
-                        ReasoningEffortSelector(
-                            selectedEffort = reasoningEffort,
-                            capabilities = modelCapabilities,
-                            onSelectEffort = { chosen ->
-                                reasoningEffort = chosen
-                                savedBanner = false
-                            }
-                        )
-                    } else {
-                        Text(
-                            text = strings.reasoningNotConfigurableHint,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextMuted
+                        CleanMonoInput(
+                            label = strings.userAgentLabel,
+                            value = userAgent,
+                            onValueChange = { userAgent = it; savedBanner = false },
+                            placeholder = AgentSettings.DEFAULT_USER_AGENT,
+                            testTagName = "user_agent_input"
                         )
                     }
                 }
 
-                HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle)
-
-                // Max Steps
+                // Context Budget & Reasoning Effort Card
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        SectionLabel(strings.sectionMaxSteps)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    if (maxSteps > AgentSettings.MIN_STEPS) {
-                                        maxSteps--
-                                        savedBanner = false
-                                    }
+                    SectionLabel(strings.sectionContextBudget)
+                    GroupedSettingsCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = strings.contextTurnsLabel(contextWindowTurns),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = strings.contextTurnsDesc,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
+                            )
+                            Slider(
+                                value = contextWindowTurns.toFloat(),
+                                onValueChange = {
+                                    contextWindowTurns = it.roundToInt().coerceIn(
+                                        AgentSettings.MIN_CONTEXT_TURNS,
+                                        AgentSettings.MAX_CONTEXT_TURNS
+                                    )
+                                    savedBanner = false
                                 },
-                                modifier = Modifier.minimumInteractiveComponentSize()
+                                valueRange = AgentSettings.MIN_CONTEXT_TURNS.toFloat()..AgentSettings.MAX_CONTEXT_TURNS.toFloat(),
+                                steps = AgentSettings.MAX_CONTEXT_TURNS - AgentSettings.MIN_CONTEXT_TURNS - 1,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = AccentIndigo,
+                                    activeTrackColor = AccentIndigo,
+                                    inactiveTrackColor = SurfaceElevated
+                                ),
+                                modifier = Modifier.testTag("context_window_turns_slider")
+                            )
+                        }
+
+                        HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle)
+
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = strings.toolOutputLimitLabel(maxToolOutputChars),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = strings.toolOutputLimitDesc,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
+                            )
+                            Slider(
+                                value = maxToolOutputChars.toFloat(),
+                                onValueChange = { raw ->
+                                    val stepped = ((raw / 500f).roundToInt() * 500)
+                                    maxToolOutputChars = stepped.coerceIn(
+                                        AgentSettings.MIN_TOOL_OUTPUT_CHARS,
+                                        AgentSettings.MAX_TOOL_OUTPUT_CHARS_LIMIT
+                                    )
+                                    savedBanner = false
+                                },
+                                valueRange = AgentSettings.MIN_TOOL_OUTPUT_CHARS.toFloat()..AgentSettings.MAX_TOOL_OUTPUT_CHARS_LIMIT.toFloat(),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = AccentIndigo,
+                                    activeTrackColor = AccentIndigo,
+                                    inactiveTrackColor = SurfaceElevated
+                                ),
+                                modifier = Modifier.testTag("tool_output_limit_slider")
+                            )
+                        }
+
+                        HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle)
+
+                        if (modelCapabilities.hasAdjustableThinkingOrEffort) {
+                            ReasoningEffortSelector(
+                                selectedEffort = reasoningEffort,
+                                capabilities = modelCapabilities,
+                                onSelectEffort = { chosen ->
+                                    reasoningEffort = chosen
+                                    savedBanner = false
+                                }
+                            )
+                        } else {
+                            Text(
+                                text = strings.reasoningNotConfigurableHint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
+                            )
+                        }
+                    }
+                }
+
+                // Max Steps Card
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionLabel(strings.sectionMaxSteps)
+                    GroupedSettingsCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = strings.sectionMaxSteps,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = TextPrimary
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Remove,
+                                SettingsCircularIconButton(
+                                    icon = Icons.Outlined.Remove,
                                     contentDescription = strings.decreaseMaxStepsDesc,
                                     tint = TextSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Text(
-                                text = maxSteps.toString(),
-                                style = MonoCodeStyle.copy(color = TextPrimary)
-                            )
-                            IconButton(
-                                onClick = {
-                                    if (maxSteps < AgentSettings.MAX_STEPS_LIMIT) {
-                                        maxSteps++
-                                        savedBanner = false
+                                    onClick = {
+                                        if (maxSteps > AgentSettings.MIN_STEPS) {
+                                            maxSteps--
+                                            savedBanner = false
+                                        }
                                     }
-                                },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Add,
+                                )
+                                Text(
+                                    text = maxSteps.toString(),
+                                    style = MonoCodeStyle.copy(color = TextPrimary),
+                                    modifier = Modifier.padding(horizontal = 6.dp)
+                                )
+                                SettingsCircularIconButton(
+                                    icon = Icons.Outlined.Add,
                                     contentDescription = strings.increaseMaxStepsDesc,
                                     tint = TextSecondary,
-                                    modifier = Modifier.size(18.dp)
+                                    onClick = {
+                                        if (maxSteps < AgentSettings.MAX_STEPS_LIMIT) {
+                                            maxSteps++
+                                            savedBanner = false
+                                        }
+                                    }
                                 )
                             }
                         }
-                    }
 
-                    Slider(
-                        value = maxSteps.toFloat(),
-                        onValueChange = {
-                            maxSteps = it.roundToInt().coerceIn(
-                                AgentSettings.MIN_STEPS,
-                                AgentSettings.MAX_STEPS_LIMIT
+                        Slider(
+                            value = maxSteps.toFloat(),
+                            onValueChange = {
+                                maxSteps = it.roundToInt().coerceIn(
+                                    AgentSettings.MIN_STEPS,
+                                    AgentSettings.MAX_STEPS_LIMIT
+                                )
+                                savedBanner = false
+                            },
+                            valueRange = AgentSettings.MIN_STEPS.toFloat()..AgentSettings.MAX_STEPS_LIMIT.toFloat(),
+                            colors = SliderDefaults.colors(
+                                thumbColor = AccentIndigo,
+                                activeTrackColor = AccentIndigo,
+                                inactiveTrackColor = SurfaceElevated
                             )
-                            savedBanner = false
-                        },
-                        valueRange = AgentSettings.MIN_STEPS.toFloat()..AgentSettings.MAX_STEPS_LIMIT.toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = AccentIndigo,
-                            activeTrackColor = AccentIndigo,
-                            inactiveTrackColor = SurfaceElevated
                         )
-                    )
+                    }
                 }
 
                 if (savedBanner) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.CheckCircle,

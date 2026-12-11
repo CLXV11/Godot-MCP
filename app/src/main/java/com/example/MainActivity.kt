@@ -80,8 +80,15 @@ class MainActivity : ComponentActivity() {
                                     onStopAgent = agentViewModel::stopAgent,
                                     onClearConsole = agentViewModel::clearConsole,
                                     onRefreshTools = agentViewModel::refreshTools,
-                                    onToggleDeepPlan = agentViewModel::toggleDeepThinkingPlan,
-                                    onOpenSettings = { destination = AppDestination.SETTINGS }
+                                    onOpenSettings = { destination = AppDestination.SETTINGS },
+                                    onNewChat = agentViewModel::createNewChat,
+                                    onSelectSession = agentViewModel::selectSession,
+                                    onDeleteSession = agentViewModel::deleteSession,
+                                    onAddImages = agentViewModel::addImageAttachments,
+                                    onAddFiles = agentViewModel::addFileAttachments,
+                                    onRemoveAttachment = agentViewModel::removeDraftAttachment,
+                                    onDismissAttachmentNotice = agentViewModel::dismissAttachmentNotice,
+                                    onEditAndResend = agentViewModel::editAndResendPrompt
                                 )
 
                                 AppDestination.SETTINGS -> SettingsScreen(

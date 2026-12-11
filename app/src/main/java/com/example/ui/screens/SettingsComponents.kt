@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,14 +17,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,12 +48,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.model.ApiProtocol
 import com.example.model.ConnectionState
 import com.example.model.DiscoveredModel
@@ -64,6 +69,8 @@ import com.example.ui.components.CalmErrorCard
 import com.example.ui.i18n.AppStrings
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.AccentIndigo
+import com.example.ui.theme.AccentIndigoBorder
+import com.example.ui.theme.AccentIndigoMuted
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.StatusError
@@ -79,13 +86,71 @@ import com.example.ui.theme.TextSecondary
 internal fun SectionLabel(text: String) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelMedium,
-        color = TextMuted
+        style = MaterialTheme.typography.labelLarge.copy(
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium
+        ),
+        color = TextMuted,
+        modifier = Modifier.padding(horizontal = 8.dp)
     )
 }
 
 @Composable
-internal fun SimpleStatusLine(label: String, status: ServiceStatus) {
+internal fun GroupedSettingsCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = SurfaceCard,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+internal fun SettingsCircularIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = TextPrimary,
+    containerColor: Color = SurfaceElevated
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = modifier.minimumInteractiveComponentSize()
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(containerColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SimpleStatusLine(
+    label: String,
+    status: ServiceStatus,
+    icon: ImageVector? = null
+) {
     if (status.state == ConnectionState.ERROR) {
         CalmErrorCard(
             title = "$label · ${status.summary}",
@@ -93,15 +158,30 @@ internal fun SimpleStatusLine(label: String, status: ServiceStatus) {
         )
     } else {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (icon != null) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = TextPrimary
+                )
+            }
             Spacer(modifier = Modifier.width(12.dp))
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Text(
@@ -123,20 +203,24 @@ internal fun SegmentedTab(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) SurfaceElevated else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
-        contentAlignment = Alignment.Center
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) AccentIndigoMuted else SurfaceElevated,
+        border = if (selected) BorderStroke(0.75.dp, AccentIndigoBorder) else null,
+        modifier = modifier.minimumInteractiveComponentSize()
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (selected) TextPrimary else TextMuted,
-            textAlign = TextAlign.Center
-        )
+        Box(
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (selected) TextPrimary else TextMuted,
+                textAlign = TextAlign.Center
+            )
+        }
     }
 }
 
@@ -147,74 +231,57 @@ private fun protocolLabel(protocol: ApiProtocol, strings: AppStrings): String = 
 }
 
 @Composable
-internal fun SelectedProviderCard(
+internal fun SelectedProviderRow(
     selectedPreset: LlmProviderPreset,
     activeModelName: String,
     onClick: () -> Unit
 ) {
     val strings = LocalAppStrings.current
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = SurfaceCard,
-        border = BorderStroke(1.dp, BorderSubtle),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
             .minimumInteractiveComponentSize()
-            .testTag("provider_selector_card")
+            .padding(vertical = 6.dp)
+            .testTag("provider_selector_card"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(SurfaceElevated),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Dns,
-                    contentDescription = null,
-                    tint = AccentIndigo,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+        Icon(
+            imageVector = Icons.Outlined.Dns,
+            contentDescription = null,
+            tint = TextPrimary,
+            modifier = Modifier.size(21.dp)
+        )
 
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = selectedPreset.displayName,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    val modelPart = activeModelName.ifBlank { selectedPreset.defaultModel }
-                    Text(
-                        text = "${protocolLabel(selectedPreset.protocol, strings)} · $modelPart",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+        Text(
+            text = selectedPreset.displayName,
+            style = MaterialTheme.typography.bodyLarge,
+            color = TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
 
-            Icon(
-                imageVector = Icons.Outlined.UnfoldMore,
-                contentDescription = strings.selectProviderLabel,
-                tint = TextSecondary,
-                modifier = Modifier.size(20.dp)
+        Spacer(modifier = Modifier.weight(1f))
+
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            val modelPart = activeModelName.ifBlank { selectedPreset.defaultModel }
+            Text(
+                text = modelPart,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
+
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+            contentDescription = strings.selectProviderLabel,
+            tint = TextMuted,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 
@@ -246,7 +313,8 @@ internal fun ProviderPickerModalSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = SurfaceSidebar,
-        contentColor = TextPrimary
+        contentColor = TextPrimary,
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
         Column(
             modifier = Modifier
@@ -290,7 +358,7 @@ internal fun ProviderPickerModalSheet(
                 },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(999.dp),
                 colors = cleanFieldColors(),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -298,9 +366,8 @@ internal fun ProviderPickerModalSheet(
             )
 
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = SurfaceCard,
-                border = BorderStroke(0.5.dp, BorderSubtle),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 420.dp)
@@ -315,8 +382,8 @@ internal fun ProviderPickerModalSheet(
                                     onSelectPreset(preset)
                                     onDismiss()
                                 }
-                                .background(if (isSelected) SurfaceElevated else Color.Transparent)
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .background(if (isSelected) AccentIndigoMuted else Color.Transparent)
+                                .padding(horizontal = 16.dp, vertical = 13.dp)
                                 .testTag("provider_option_${preset.id}"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -378,37 +445,29 @@ internal fun ReasoningEffortSelector(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             text = strings.reasoningEffortLabel,
-            style = MaterialTheme.typography.labelMedium,
-            color = TextMuted
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextPrimary
         )
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = SurfaceCard,
-            modifier = Modifier.fillMaxWidth()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                allowedOptions.forEach { option ->
-                    val label = when (option) {
-                        ReasoningEffort.AUTO -> strings.effortAuto
-                        ReasoningEffort.NONE -> strings.effortNone
-                        ReasoningEffort.LOW -> strings.effortLow
-                        ReasoningEffort.MEDIUM -> strings.effortMedium
-                        ReasoningEffort.HIGH -> strings.effortHigh
-                    }
-                    SegmentedTab(
-                        label = label,
-                        selected = effectiveSelected == option,
-                        onClick = { onSelectEffort(option) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("reasoning_effort_${option.id}")
-                    )
+            allowedOptions.forEach { option ->
+                val label = when (option) {
+                    ReasoningEffort.AUTO -> strings.effortAuto
+                    ReasoningEffort.NONE -> strings.effortNone
+                    ReasoningEffort.LOW -> strings.effortLow
+                    ReasoningEffort.MEDIUM -> strings.effortMedium
+                    ReasoningEffort.HIGH -> strings.effortHigh
                 }
+                SegmentedTab(
+                    label = label,
+                    selected = effectiveSelected == option,
+                    onClick = { onSelectEffort(option) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("reasoning_effort_${option.id}")
+                )
             }
         }
         Text(
@@ -424,8 +483,8 @@ internal fun KeyVerificationBanner(result: KeyVerificationResult) {
     val icon = if (result.isSuccess) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline
     val tint = if (result.isSuccess) StatusOnline else StatusError
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = SurfaceCard,
+        shape = RoundedCornerShape(14.dp),
+        color = SurfaceElevated,
         border = BorderStroke(0.5.dp, tint.copy(alpha = 0.4f)),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -488,7 +547,7 @@ internal fun DiscoveredModelsPicker(
                     },
                     singleLine = true,
                     textStyle = MonoCodeStyle.copy(color = TextPrimary),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = cleanFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -498,9 +557,8 @@ internal fun DiscoveredModelsPicker(
         }
 
         Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = SurfaceCard,
-            border = BorderStroke(0.5.dp, BorderSubtle),
+            shape = RoundedCornerShape(14.dp),
+            color = SurfaceElevated,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 220.dp)
@@ -512,7 +570,7 @@ internal fun DiscoveredModelsPicker(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onSelectModel(model.id) }
-                            .background(if (isSelected) SurfaceElevated else Color.Transparent)
+                            .background(if (isSelected) AccentIndigoMuted else Color.Transparent)
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                             .testTag("discovered_model_${model.id}"),
                         verticalAlignment = Alignment.CenterVertically,
@@ -562,7 +620,7 @@ internal fun CleanMonoInput(
     placeholder: String,
     testTagName: String
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
@@ -575,7 +633,7 @@ internal fun CleanMonoInput(
                 placeholder = { Text(placeholder, style = MonoCodeStyle, color = TextMuted) },
                 singleLine = true,
                 textStyle = MonoCodeStyle.copy(color = TextPrimary),
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = cleanFieldColors(),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -587,8 +645,8 @@ internal fun CleanMonoInput(
 
 @Composable
 internal fun cleanFieldColors() = TextFieldDefaults.colors(
-    focusedContainerColor = SurfaceCard,
-    unfocusedContainerColor = SurfaceCard,
+    focusedContainerColor = SurfaceElevated,
+    unfocusedContainerColor = SurfaceElevated,
     focusedIndicatorColor = Color.Transparent,
     unfocusedIndicatorColor = Color.Transparent,
     cursorColor = AccentIndigo

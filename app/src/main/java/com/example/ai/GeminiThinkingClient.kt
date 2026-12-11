@@ -1,8 +1,12 @@
 package com.example.ai
 
 import android.util.Log
+import com.example.data.AttachmentProcessor
 import com.example.model.AppLanguage
+import com.example.model.ChatAttachment
+import com.example.model.LanguageDetection
 import com.example.model.McpTool
+import com.example.model.ReasoningEffort
 import com.example.network.OpenAiToolCall
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -77,7 +81,8 @@ class GeminiThinkingClient {
         userPrompt: String,
         tools: List<McpTool>,
         language: AppLanguage,
-        reasoningEffort: com.example.model.ReasoningEffort = com.example.model.ReasoningEffort.HIGH,
+        reasoningEffort: ReasoningEffort = ReasoningEffort.HIGH,
+        attachments: List<ChatAttachment> = emptyList(),
         onStreamChunk: (String) -> Unit
     ): String {
         val toolListSummary = if (tools.isEmpty()) {
@@ -88,13 +93,14 @@ class GeminiThinkingClient {
             }
         }
 
-        val languageRule = when (language) {
-            AppLanguage.ARABIC ->
-                "Respond exclusively in clear, natural Arabic while keeping Godot/MCP technical identifiers (such as node types, tool names, and GDScript terms) accurate."
-            AppLanguage.ENGLISH ->
-                "Respond exclusively in clear, concise English."
+        val respondInArabic = language == AppLanguage.ARABIC || LanguageDetection.containsArabic(userPrompt)
+        val languageRule = if (respondInArabic) {
+            "Respond exclusively in clear, grammatically accurate Arabic while keeping Godot/MCP technical identifiers (node types, tool names, file paths, GDScript identifiers) exact."
+        } else {
+            "Respond exclusively in clear, concise English."
         }
 
+        val filesContext = AttachmentProcessor.buildFilesPromptContext(attachments)
         val prompt = buildString {
             appendLine("You are an expert Godot 4 architect and MCP agent planner.")
             appendLine("Analyze the user's request carefully and produce a crisp, actionable step-by-step execution plan.")
@@ -105,12 +111,16 @@ class GeminiThinkingClient {
             appendLine()
             appendLine("User Request:")
             appendLine(userPrompt)
+            if (filesContext.isNotEmpty()) {
+                appendLine(filesContext)
+            }
         }
 
+        val messageContent = buildMultimodalContent(prompt, attachments)
         val planModel = thinkingModelForEffort(reasoningEffort)
         return runWithFallback(preferredModel = planModel) { model ->
             val buffer = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
+            model.generateContentStream(messageContent).collect { chunk ->
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     buffer.append(delta)
@@ -121,13 +131,13 @@ class GeminiThinkingClient {
         }
     }
 
-    private fun thinkingModelForEffort(effort: com.example.model.ReasoningEffort): GenerativeModel {
+    private fun thinkingModelForEffort(effort: ReasoningEffort): GenerativeModel {
         val level = when (effort) {
-            com.example.model.ReasoningEffort.NONE -> ThinkingLevel.MINIMAL
-            com.example.model.ReasoningEffort.LOW -> ThinkingLevel.LOW
-            com.example.model.ReasoningEffort.MEDIUM -> ThinkingLevel.MEDIUM
-            com.example.model.ReasoningEffort.HIGH,
-            com.example.model.ReasoningEffort.AUTO -> ThinkingLevel.HIGH
+            ReasoningEffort.NONE -> ThinkingLevel.MINIMAL
+            ReasoningEffort.LOW -> ThinkingLevel.LOW
+            ReasoningEffort.MEDIUM -> ThinkingLevel.MEDIUM
+            ReasoningEffort.HIGH,
+            ReasoningEffort.AUTO -> ThinkingLevel.HIGH
         }
         return if (level == ThinkingLevel.HIGH) {
             primaryThinkingModel
@@ -150,7 +160,8 @@ class GeminiThinkingClient {
         stepIndex: Int,
         maxSteps: Int,
         language: AppLanguage,
-        reasoningEffort: com.example.model.ReasoningEffort = com.example.model.ReasoningEffort.HIGH,
+        reasoningEffort: ReasoningEffort = ReasoningEffort.HIGH,
+        attachments: List<ChatAttachment> = emptyList(),
         onStreamChunk: (String) -> Unit
     ): GeminiAgentDecision {
         val toolCatalog = JSONArray().apply {
@@ -168,31 +179,40 @@ class GeminiThinkingClient {
             }
         }
 
-        val answerLanguage = when (language) {
-            AppLanguage.ARABIC -> "Arabic (preserving exact technical node/tool names)"
-            AppLanguage.ENGLISH -> "English"
+        val respondInArabic = language == AppLanguage.ARABIC || LanguageDetection.containsArabic(latestMessage)
+        val answerLanguage = if (respondInArabic) {
+            "clear, grammatically accurate Arabic (preserving exact technical node/tool/file names)"
+        } else {
+            "English"
         }
 
+        val filesContext = AttachmentProcessor.buildFilesPromptContext(attachments)
         val turnPrompt = buildString {
             appendLine("You are an autonomous Godot 4 MCP Agent (step $stepIndex of $maxSteps).")
             appendLine("Return ONLY a single valid JSON object (no markdown fences) using one of these shapes:")
             appendLine("""1) To call Godot MCP tools: {"thought":"brief reasoning in $answerLanguage","tool_calls":[{"name":"tool_name","arguments":{...}}]}""")
-            appendLine("""2) When finished: {"thought":"brief reasoning in $answerLanguage","final_answer":"clear summary in $answerLanguage"}""")
-            appendLine("Error-handling rule: If any MCP tool returns an error (file not found, parse error, invalid args, or tool failure), do NOT guess file/node paths or retry the failing call in a loop.")
-            appendLine("At most check an authoritative listing/tree tool once if needed; otherwise stop calling tools immediately and return final_answer stating clearly that the task could not be completed and quoting the exact error.")
+            appendLine("""2) When finished: {"thought":"brief reasoning in $answerLanguage","final_answer":"complete report or summary in $answerLanguage"}""")
+            appendLine("Diagnostic & Error Inspection Rule:")
+            appendLine("- When the user asks to inspect, check, or report errors/issues, actively invoke the relevant inspection/log/script/scene tools and compile a detailed report of ALL errors, warnings, paths, lines, and fixes found.")
+            appendLine("- Remember prior conversation turns and findings provided in history.")
+            appendLine("- If a specific tool fails due to missing file/path or invalid args, never guess paths or repeat the exact same failing call; inspect an authoritative listing tool once or finish by reporting what was checked and the exact error encountered.")
             appendLine()
             appendLine("Available Godot MCP tools JSON:")
             appendLine(toolCatalog.toString())
             appendLine()
             appendLine("Current input / tool feedback:")
             appendLine(latestMessage)
+            if (filesContext.isNotEmpty()) {
+                appendLine(filesContext)
+            }
         }
 
+        val messageContent = buildMultimodalContent(turnPrompt, attachments)
         val modelForTurn = thinkingModelForEffort(reasoningEffort)
         val rawResponse = runWithFallback(preferredModel = modelForTurn) { model ->
             val chat = model.startChat(history = history)
             val buffer = StringBuilder()
-            chat.sendMessageStream(turnPrompt).collect { chunk ->
+            chat.sendMessageStream(messageContent).collect { chunk ->
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     buffer.append(delta)
@@ -203,6 +223,24 @@ class GeminiThinkingClient {
         }
 
         return parseAgentDecision(rawResponse)
+    }
+
+    private fun buildMultimodalContent(
+        textPrompt: String,
+        attachments: List<ChatAttachment>
+    ): Content = content("user") {
+        text(textPrompt)
+        for (att in attachments) {
+            if (att.isImage) {
+                AttachmentProcessor.decodeSampledBitmap(att.localPath, 1280)?.let { bmp ->
+                    image(bmp)
+                }
+            } else if (att.mimeType.equals("application/pdf", ignoreCase = true)) {
+                AttachmentProcessor.readSmallBinaryBytes(att.localPath)?.let { bytes ->
+                    inlineData(bytes, "application/pdf")
+                }
+            }
+        }
     }
 
     suspend fun testConnection(): String {
@@ -221,7 +259,7 @@ class GeminiThinkingClient {
         }
     }
 
-    private fun parseAgentDecision(raw: String): GeminiAgentDecision {
+    internal fun parseAgentDecision(raw: String): GeminiAgentDecision {
         val cleaned = extractJsonObject(raw)
         if (cleaned == null) {
             return GeminiAgentDecision(
@@ -234,7 +272,8 @@ class GeminiThinkingClient {
         return try {
             val obj = JSONObject(cleaned)
             val thought = obj.optString("thought", "").takeIf { it.isNotBlank() }
-            val finalAnswer = obj.optString("final_answer", "").takeIf { it.isNotBlank() }
+            val finalAnswer = listOf("final_answer", "finalAnswer", "answer", "response", "summary")
+                .firstNotNullOfOrNull { key -> obj.optString(key, "").takeIf { it.isNotBlank() } }
             val calls = mutableListOf<OpenAiToolCall>()
             val callsArr = obj.optJSONArray("tool_calls")
             if (callsArr != null) {
@@ -252,10 +291,15 @@ class GeminiThinkingClient {
                     )
                 }
             }
+            val effectiveFinal = if (calls.isEmpty()) {
+                finalAnswer ?: thought ?: raw.ifBlank { null }
+            } else {
+                finalAnswer
+            }
             GeminiAgentDecision(
                 thought = thought,
                 toolCalls = calls,
-                finalAnswer = finalAnswer
+                finalAnswer = effectiveFinal
             )
         } catch (e: Exception) {
             Log.w(TAG, "Falling back to plain text response after JSON parse miss", e)

@@ -17,7 +17,7 @@
 
 ---
 
-Godot MCP replaces raw terminal loops on Android with a structured, matte-dark Jetpack Compose controller. It connects directly to a local Godot 4 Model Context Protocol (MCP) server over HTTP/JSON-RPC 2.0 and runs an autonomous multi-step tool loop against OpenAI-compatible endpoints, Anthropic Messages, or Firebase AI Logic.
+Godot MCP replaces raw terminal loops on Android with a neutral matte-obsidian Jetpack Compose controller. It connects directly to a local Godot 4 Model Context Protocol (MCP) server over HTTP/JSON-RPC 2.0 and runs an autonomous, persistent multi-turn agent loop across OpenAI-compatible endpoints, Anthropic Messages, and Firebase AI Logic—with multimodal image/file attachments, live session history, and foreground background execution.
 
 ---
 
@@ -25,14 +25,19 @@ Godot MCP replaces raw terminal loops on Android with a structured, matte-dark J
 
 ```mermaid
 flowchart LR
-    UI["Compose UI\nAgentConsole & Settings"] --> VM["AgentViewModel\nStateFlow & Loop Orchestrator"]
-    VM --> Budget["ContextBudgetManager\nSliding Window & JSON Minifier"]
-    Budget --> OpenAI["OpenAiLlmClient\n/chat/completions + thought_signature"]
-    Budget --> Claude["AnthropicLlmClient\n/v1/messages + thinking"]
-    Budget --> Gemini["GeminiThinkingClient\nFirebase AI Logic + ThinkingLevel"]
+    UI["Compose UI\nConsole, Drawer & Settings"] --> VM["AgentViewModel\nLifecycle State Bridge"]
+    VM --> Engine["AgentEngine\nProcess-Scoped Singleton"]
+    Engine <--> Store["ChatHistoryRepository & SettingsRepository\nAtomic Sessions & DataStore"]
+    Engine <--> Media["AttachmentProcessor\nPhoto Picker & 100 MB SAF Staging"]
+    Engine <--> FGS["AgentBackgroundService\nForeground dataSync + Notification"]
+    Engine --> Runner["AgentLoopRunner\nLoop, Findings & ToolFailureTracker"]
+    Runner --> Memory["ConversationMemoryBuilder\n& ContextBudgetManager"]
+    Memory --> OpenAI["OpenAiLlmClient\n/chat/completions + thought_signature"]
+    Memory --> Claude["AnthropicLlmClient\n/v1/messages + thinking"]
+    Memory --> Gemini["GeminiThinkingClient\nFirebase AI Logic + ThinkingLevel"]
     OpenAI --> Rotator["HttpClients\nMulti-Key Rotation & 429 Backoff"]
     Claude --> Rotator
-    VM --> MCP["McpJsonRpcClient\nJSON-RPC 2.0 + Session Recovery"]
+    Runner --> MCP["McpJsonRpcClient\nJSON-RPC 2.0 + Session Recovery"]
     MCP <-->|http://127.0.0.1:8765| Godot["Godot 4 MCP Server\ntools/list · tools/call"]
 ```
 
@@ -42,14 +47,19 @@ flowchart LR
 
 | Subsystem | Implementation | Source |
 | :--- | :--- | :--- |
+| **Background Execution** | Process-scoped `AgentEngine` paired with an Android `dataSync` foreground service (`AgentBackgroundService`) featuring live step progress notifications, Android 13+ permission handling, and an inline Stop action | [`AgentBackgroundService.kt`](app/src/main/java/com/example/service/AgentBackgroundService.kt) |
+| **Multi-Turn Memory** | `ConversationMemoryBuilder` reconstructs prior prompts, tool diagnostics, and assistant responses into multi-turn provider history while `ChatHistoryRepository` persists sessions atomically with live drawer search | [`ConversationMemoryBuilder.kt`](app/src/main/java/com/example/service/ConversationMemoryBuilder.kt) |
+| **Failure Circuit Breaker** | `ToolFailureTracker` tracks consecutive and repeated MCP tool errors, stopping the loop cleanly after at most 1 retry (2 failures) while preserving any `collectedFindings` already gathered | [`ToolFailureTracker.kt`](app/src/main/java/com/example/model/ToolFailureTracker.kt) |
+| **Multimodal Attachments** | Unified `+` composer menu supporting zero-permission Photo Picker (`PickMultipleVisualMedia`, max 5 images) and SAF (`OpenMultipleDocuments`, max 100 MB per file), formatted natively for OpenAI, Anthropic, and Gemini | [`AttachmentProcessor.kt`](app/src/main/java/com/example/data/AttachmentProcessor.kt) |
 | **MCP Transport** | JSON-RPC 2.0 `initialize`, `tools/list`, and `tools/call` with `Mcp-Session-Id` lifecycle and automatic recovery on stale-session errors | [`McpJsonRpcClient.kt`](app/src/main/java/com/example/network/McpJsonRpcClient.kt) |
 | **Context Budget** | Sliding window keeping System Prompt + Initial Task + last `N` turns (soft cap `24,000` chars) and pure-Kotlin JSON whitespace compaction + `[truncated]` cap | [`ContextBudgetManager.kt`](app/src/main/java/com/example/network/ContextBudgetManager.kt) |
 | **Multi-Key Rotation** | Multi-line API key input rotating automatically to the next key on HTTP `429` before falling back to `Retry-After` / `retryDelay` exponential backoff | [`HttpClients.kt`](app/src/main/java/com/example/network/HttpClients.kt) |
-| **Gemini Tool Signatures** | Preserves raw `tool_calls` JSON objects including `extra_content.google.thought_signature` when replaying assistant turns in OpenAI-compatible mode | [`OpenAiLlmClient.kt`](app/src/main/java/com/example/network/OpenAiLlmClient.kt) |
+| **Thinking Signatures** | Preserves OpenAI `extra_content.google.thought_signature` on `tool_calls` and Anthropic raw `thinking` / `redacted_thinking` blocks on `tool_use` replays | [`OpenAiLlmClient.kt`](app/src/main/java/com/example/network/OpenAiLlmClient.kt) |
 | **Capability Gating** | `ModelCapabilityInspector` exposes and transmits `reasoning_effort`, Anthropic `thinking.budget_tokens`, or `ThinkingLevel` strictly for models that support them | [`ProviderCatalog.kt`](app/src/main/java/com/example/model/ProviderCatalog.kt) |
 | **Live Key Discovery** | Detects unambiguous key prefixes (`sk-ant-`, `gsk_`, `sk-or-`, `xai-`, `AIza`, `sk-proj-`, Zhipu format) and probes live `/models` endpoints across mirrors | [`OpenAiLlmClient.kt`](app/src/main/java/com/example/network/OpenAiLlmClient.kt) |
-| **Instant Cold Start** | Window splash drawable synced to `#0D0F12` with async background Firebase App Check initialization off the main thread | [`AppCheckInitializer.kt`](app/src/main/java/com/example/firebase/AppCheckInitializer.kt) |
-| **Strict EN / AR Locale** | Dedicated language switcher in Settings with isolated English/Arabic string tables, `LayoutDirection` adaptation, and technical term preservation | [`AppStrings.kt`](app/src/main/java/com/example/ui/i18n/AppStrings.kt) |
+| **Matte Obsidian UI** | Neutral `#121213` canvas, borderless assistant responses, Copy / Edit-and-Resend user message bubbles, two-row `26.dp` composer with MCP capsule, and grouped `20.dp` Settings cards | [`AgentConsoleScreen.kt`](app/src/main/java/com/example/ui/screens/AgentConsoleScreen.kt) |
+| **Instant Cold Start** | Window splash background synced to `#121213` with non-blocking background Firebase App Check initialization off the main thread | [`AppCheckInitializer.kt`](app/src/main/java/com/example/firebase/AppCheckInitializer.kt) |
+| **Strict EN / AR Locale** | Dedicated language switcher in Settings with isolated English/Arabic string tables, accurate Arabic singular/dual/plural/11+ counters, and automatic RTL/LTR layout adaptation | [`AppStrings.kt`](app/src/main/java/com/example/ui/i18n/AppStrings.kt) |
 
 ---
 
@@ -85,19 +95,22 @@ All 13 provider presets are accessible through a unified searchable modal picker
 │   └── src/
 │       ├── main/java/com/example/
 │       │   ├── ai/                       # GeminiThinkingClient (Firebase AI Logic + fallback)
-│       │   ├── data/                     # SettingsRepository (DataStore Preferences)
+│       │   ├── data/                     # SettingsRepository, ChatHistoryRepository, AttachmentProcessor
 │       │   ├── firebase/                 # Non-blocking App Check initialization
-│       │   ├── model/                    # AgentModels, ProviderCatalog, ModelCapabilityInspector
+│       │   ├── model/                    # AgentModels, ChatModels, ProviderCatalog, ToolFailureTracker
 │       │   ├── network/                  # McpJsonRpcClient, OpenAiLlmClient, AnthropicLlmClient,
 │       │   │                             # HttpClients (429 key rotation), ContextBudgetManager
+│       │   ├── service/                  # AgentEngine, AgentLoopRunner, ConversationMemoryBuilder,
+│       │   │                             # AgentBackgroundService (dataSync foreground service)
 │       │   ├── ui/
-│       │   │   ├── components/           # TopBar, StepCard, ToolsPanel, CalmErrorCard
-│       │   │   ├── i18n/                 # Strict English & Arabic string resources
+│       │   │   ├── components/           # AgentTopBar, ChatHistoryDrawer, InputDockComponents,
+│       │   │   │                         # StepCard, ToolsPanel
+│       │   │   ├── i18n/                 # Strict English & Arabic string resources + plural grammar
 │       │   │   ├── screens/              # AgentConsoleScreen, SettingsScreen, SettingsComponents
-│       │   │   └── theme/                # Matte obsidian palette, shapes, typography
-│       │   ├── viewmodel/                # AgentViewModel (multi-step execution loop)
+│       │   │   └── theme/                # Neutral matte obsidian palette, shapes, typography
+│       │   ├── viewmodel/                # AgentViewModel (UI lifecycle bridge to AgentEngine)
 │       │   └── MainActivity.kt           # Edge-to-edge host + instant splash handoff
-│       └── test/java/com/example/        # JVM unit tests (BridgeNetworkUnitTest, ExampleUnitTest)
+│       └── test/java/com/example/        # BridgeNetworkUnitTest, ExampleUnitTest, ExampleRobolectricTest
 ├── gradle/libs.versions.toml             # Centralized dependency catalog
 └── .env.example                          # Secrets Gradle Plugin template
 ```
@@ -113,7 +126,7 @@ adb reverse tcp:8765 tcp:8765
 ```
 
 1. Open **Settings** inside the app and verify **Godot MCP URL** is set to `http://127.0.0.1:8765`.
-2. Tap the provider card to select a provider, paste one or more API keys (one per line for automatic `429` rotation), and tap **Verify & Load Models**.
+2. Tap the provider row under **Connection** to select a provider, paste one or more API keys (one per line for automatic `429` rotation), and tap **Verify & Load Models**.
 3. Tap **Test Connection** to verify both Godot `tools/list` discovery and the selected LLM endpoint before running prompts.
 
 ---

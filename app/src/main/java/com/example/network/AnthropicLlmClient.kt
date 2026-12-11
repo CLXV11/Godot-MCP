@@ -1,6 +1,8 @@
 package com.example.network
 
+import com.example.data.AttachmentProcessor
 import com.example.model.AgentSettings
+import com.example.model.ChatAttachment
 import com.example.model.DiscoveredModel
 import com.example.model.LlmProviderPreset
 import com.example.model.McpTool
@@ -30,7 +32,10 @@ data class AnthropicToolResultItem(
 )
 
 sealed interface AnthropicMessage {
-    data class UserText(val text: String) : AnthropicMessage
+    data class UserText(
+        val text: String,
+        val attachments: List<ChatAttachment> = emptyList()
+    ) : AnthropicMessage
     data class AssistantTurn(
         val text: String?,
         val toolUses: List<AnthropicToolUse> = emptyList(),
@@ -226,7 +231,43 @@ class AnthropicLlmClient(
             when (msg) {
                 is AnthropicMessage.UserText -> {
                     obj.put("role", "user")
-                    obj.put("content", msg.text)
+                    val filesContext = AttachmentProcessor.buildFilesPromptContext(msg.attachments)
+                    val fullText = if (filesContext.isNotEmpty()) {
+                        "${msg.text}\n$filesContext".trim()
+                    } else {
+                        msg.text
+                    }
+                    val imageAttachments = msg.attachments.filter { it.isImage }
+                    if (imageAttachments.isEmpty()) {
+                        obj.put("content", fullText)
+                    } else {
+                        val blocks = JSONArray()
+                        for (img in imageAttachments) {
+                            val b64 = AttachmentProcessor.encodeImageBase64Jpeg(img.localPath)
+                            if (!b64.isNullOrBlank()) {
+                                blocks.put(
+                                    JSONObject().apply {
+                                        put("type", "image")
+                                        put(
+                                            "source",
+                                            JSONObject().apply {
+                                                put("type", "base64")
+                                                put("media_type", "image/jpeg")
+                                                put("data", b64)
+                                            }
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                        blocks.put(
+                            JSONObject().apply {
+                                put("type", "text")
+                                put("text", fullText.ifBlank { "Please inspect the attached images." })
+                            }
+                        )
+                        obj.put("content", blocks)
+                    }
                 }
                 is AnthropicMessage.AssistantTurn -> {
                     obj.put("role", "assistant")

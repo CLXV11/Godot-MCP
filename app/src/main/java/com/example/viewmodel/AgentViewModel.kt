@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import com.example.model.AgentConsoleUiState
 import com.example.model.AgentSettings
@@ -36,4 +37,21 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
     fun stopAgent() = engine.stopAgent()
 
     fun runAgent(rawPrompt: String) = engine.runAgent(rawPrompt)
+
+    fun addImageAttachments(uris: List<Uri>) = engine.addAttachments(uris, expectImagesOnly = true)
+
+    fun addFileAttachments(uris: List<Uri>) = engine.addAttachments(uris, expectImagesOnly = false)
+
+    fun removeDraftAttachment(attachmentId: String) = engine.removeDraftAttachment(attachmentId)
+
+    fun dismissAttachmentNotice() = engine.dismissAttachmentNotice()
+
+    fun createNewChat() = engine.createNewChat()
+
+    fun selectSession(sessionId: String) = engine.selectSession(sessionId)
+
+    fun deleteSession(sessionId: String) = engine.deleteSession(sessionId)
+
+    fun editAndResendPrompt(stepId: String, updatedText: String) =
+        engine.editAndResendPrompt(stepId, updatedText)
 }

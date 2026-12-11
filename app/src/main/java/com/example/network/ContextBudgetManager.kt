@@ -68,8 +68,8 @@ object ContextBudgetManager {
 
     /**
      * Sliding window for OpenAI-compatible message histories:
-     * Always keeps [System] and initial [User] task, plus only the last [maxRecentTurns]
-     * assistant+tool turns, and respects [SOFT_CONTEXT_CHAR_BUDGET].
+     * Preserves [System], prior conversation memory pairs (trimmed from oldest if needed),
+     * the latest [User] task, plus only the last [maxRecentTurns] assistant+tool turns.
      */
     fun applyOpenAiSlidingWindow(
         messages: List<OpenAiMessage>,
@@ -78,17 +78,39 @@ object ContextBudgetManager {
     ): List<OpenAiMessage> {
         if (messages.size <= 2) return messages
 
-        val prefix = mutableListOf<OpenAiMessage>()
-        var bodyStartIndex = 0
-        while (bodyStartIndex < messages.size && bodyStartIndex < 2 &&
-            (messages[bodyStartIndex] is OpenAiMessage.System || messages[bodyStartIndex] is OpenAiMessage.User)
+        val latestUserIndex = messages.indexOfLast { it is OpenAiMessage.User }
+            .takeIf { it >= 0 } ?: 1.coerceAtMost(messages.lastIndex)
+
+        val rawPrefix = messages.subList(0, latestUserIndex + 1).toMutableList()
+        val systemMsg = rawPrefix.firstOrNull() as? OpenAiMessage.System
+        val currentUserMsg = rawPrefix.lastOrNull() as? OpenAiMessage.User
+        val middleHistory = if (systemMsg != null && currentUserMsg != null && rawPrefix.size > 2) {
+            rawPrefix.subList(1, rawPrefix.lastIndex).toMutableList()
+        } else {
+            mutableListOf()
+        }
+
+        // Cap prior conversation memory to ~45% of total budget so tool outputs have room
+        val maxPrefixBudget = (charBudget * 45) / 100
+        while (middleHistory.size >= 2 &&
+            (systemMsg?.content?.length ?: 0) +
+            (currentUserMsg?.content?.length ?: 0) +
+            middleHistory.sumOf(::estimateOpenAiChars) > maxPrefixBudget
         ) {
-            prefix.add(messages[bodyStartIndex])
-            bodyStartIndex++
+            middleHistory.removeAt(0)
+            if (middleHistory.isNotEmpty() && middleHistory.first() is OpenAiMessage.Assistant) {
+                middleHistory.removeAt(0)
+            }
+        }
+
+        val prefix = if (systemMsg != null && currentUserMsg != null && latestUserIndex > 0) {
+            listOf(systemMsg) + middleHistory + listOf(currentUserMsg)
+        } else {
+            rawPrefix
         }
 
         val turns = mutableListOf<List<OpenAiMessage>>()
-        var idx = bodyStartIndex
+        var idx = latestUserIndex + 1
         while (idx < messages.size) {
             val current = messages[idx]
             if (current is OpenAiMessage.Assistant) {
@@ -120,7 +142,8 @@ object ContextBudgetManager {
 
     /**
      * Sliding window for Anthropic Messages histories:
-     * Always keeps initial [AnthropicMessage.UserText] task, plus the last [maxRecentTurns]
+     * Preserves prior conversation memory turns (trimmed from oldest if needed),
+     * the latest [AnthropicMessage.UserText] task, plus only the last [maxRecentTurns]
      * assistant+tool_result turns within [charBudget].
      */
     fun applyAnthropicSlidingWindow(
@@ -130,9 +153,30 @@ object ContextBudgetManager {
     ): List<AnthropicMessage> {
         if (messages.size <= 1) return messages
 
-        val firstTask = messages.first()
+        val latestUserIndex = messages.indexOfLast { it is AnthropicMessage.UserText }
+            .takeIf { it >= 0 } ?: 0
+
+        val currentUserTask = messages[latestUserIndex]
+        val priorHistory = if (latestUserIndex > 0) {
+            messages.subList(0, latestUserIndex).toMutableList()
+        } else {
+            mutableListOf()
+        }
+
+        val maxPrefixBudget = (charBudget * 45) / 100
+        while (priorHistory.size >= 2 &&
+            estimateAnthropicChars(currentUserTask) +
+            priorHistory.sumOf(::estimateAnthropicChars) > maxPrefixBudget
+        ) {
+            priorHistory.removeAt(0)
+            if (priorHistory.isNotEmpty() && priorHistory.first() is AnthropicMessage.AssistantTurn) {
+                priorHistory.removeAt(0)
+            }
+        }
+        val prefix = priorHistory + currentUserTask
+
         val turns = mutableListOf<List<AnthropicMessage>>()
-        var idx = 1
+        var idx = latestUserIndex + 1
         while (idx < messages.size) {
             val current = messages[idx]
             if (current is AnthropicMessage.AssistantTurn) {
@@ -151,7 +195,7 @@ object ContextBudgetManager {
 
         val keepCount = maxRecentTurns.coerceAtLeast(1)
         val windowedTurns = turns.takeLast(keepCount).toMutableList()
-        val prefixChars = estimateAnthropicChars(firstTask)
+        val prefixChars = prefix.sumOf(::estimateAnthropicChars)
 
         while (windowedTurns.size > 1 &&
             prefixChars + windowedTurns.sumOf { g -> g.sumOf(::estimateAnthropicChars) } > charBudget
@@ -159,35 +203,35 @@ object ContextBudgetManager {
             windowedTurns.removeAt(0)
         }
 
-        return listOf(firstTask) + windowedTurns.flatten()
+        return prefix + windowedTurns.flatten()
     }
 
     /**
      * Sliding window for Firebase Gemini Content history:
-     * Keeps initial (user, model) pair and only the last [maxRecentTurns] pairs.
+     * Keeps prior context plus the most recent [maxRecentTurns] pairs.
      */
     fun applyGeminiSlidingWindow(
         history: List<Content>,
         maxRecentTurns: Int = AgentSettings.DEFAULT_CONTEXT_WINDOW_TURNS
     ): List<Content> {
         val pairs = history.chunked(2)
-        val keepCount = maxRecentTurns.coerceAtLeast(1)
-        if (pairs.size <= keepCount + 1) return history
+        val keepCount = (maxRecentTurns + 2).coerceAtLeast(2)
+        if (pairs.size <= keepCount) return history
         val firstPair = pairs.first()
-        val recentPairs = pairs.drop(1).takeLast(keepCount)
+        val recentPairs = pairs.drop(1).takeLast(keepCount - 1)
         return firstPair + recentPairs.flatten()
     }
 
     private fun estimateOpenAiChars(msg: OpenAiMessage): Int = when (msg) {
         is OpenAiMessage.System -> msg.content.length
-        is OpenAiMessage.User -> msg.content.length
+        is OpenAiMessage.User -> msg.content.length + msg.attachments.sumOf { it.name.length + 120 }
         is OpenAiMessage.Assistant -> (msg.content?.length ?: 0) +
             msg.toolCalls.sumOf { it.name.length + it.argumentsJson.length }
         is OpenAiMessage.ToolResult -> msg.name.length + msg.content.length
     }
 
     private fun estimateAnthropicChars(msg: AnthropicMessage): Int = when (msg) {
-        is AnthropicMessage.UserText -> msg.text.length
+        is AnthropicMessage.UserText -> msg.text.length + msg.attachments.sumOf { it.name.length + 120 }
         is AnthropicMessage.AssistantTurn -> (msg.text?.length ?: 0) +
             msg.toolUses.sumOf { it.name.length + it.argumentsJson.length }
         is AnthropicMessage.UserToolResults -> msg.results.sumOf { it.content.length }

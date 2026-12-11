@@ -97,7 +97,8 @@ data class AgentStep(
     val status: StepStatus = StepStatus.SUCCESS,
     val errorDetail: String? = null,
     val durationMs: Long? = null,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val attachments: List<ChatAttachment> = emptyList()
 )
 
 enum class AgentRunStatus {
@@ -133,5 +134,10 @@ data class AgentConsoleUiState(
     val keyVerificationStatus: KeyVerificationResult? = null,
     val sessionTokenUsage: TokenUsage = TokenUsage(),
     val latestRateLimit: RateLimitInfo? = null,
-    val activeKeyIndex: Int = 0
+    val activeKeyIndex: Int = 0,
+    val sessions: List<ChatSession> = emptyList(),
+    val activeSessionId: String = "",
+    val draftAttachments: List<ChatAttachment> = emptyList(),
+    val isProcessingAttachments: Boolean = false,
+    val attachmentNotice: String? = null
 )

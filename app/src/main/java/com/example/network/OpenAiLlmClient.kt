@@ -1,8 +1,10 @@
 package com.example.network
 
+import com.example.data.AttachmentProcessor
 import com.example.model.AgentSettings
 import com.example.model.ApiKeyDetector
 import com.example.model.ApiProtocol
+import com.example.model.ChatAttachment
 import com.example.model.DiscoveredModel
 import com.example.model.KeyVerificationResult
 import com.example.model.LlmProviderPreset
@@ -41,7 +43,10 @@ data class OpenAiChatTurnResult(
 
 sealed interface OpenAiMessage {
     data class System(val content: String) : OpenAiMessage
-    data class User(val content: String) : OpenAiMessage
+    data class User(
+        val content: String,
+        val attachments: List<ChatAttachment> = emptyList()
+    ) : OpenAiMessage
     data class Assistant(
         val content: String?,
         val toolCalls: List<OpenAiToolCall> = emptyList(),
@@ -356,7 +361,39 @@ class OpenAiLlmClient(
                 }
                 is OpenAiMessage.User -> {
                     obj.put("role", "user")
-                    obj.put("content", msg.content)
+                    val filesContext = AttachmentProcessor.buildFilesPromptContext(msg.attachments)
+                    val fullText = if (filesContext.isNotEmpty()) {
+                        "${msg.content}\n$filesContext".trim()
+                    } else {
+                        msg.content
+                    }
+                    val imageAttachments = msg.attachments.filter { it.isImage }
+                    if (imageAttachments.isEmpty()) {
+                        obj.put("content", fullText)
+                    } else {
+                        val contentParts = JSONArray()
+                        contentParts.put(
+                            JSONObject().apply {
+                                put("type", "text")
+                                put("text", fullText.ifBlank { "Please inspect the attached images." })
+                            }
+                        )
+                        for (img in imageAttachments) {
+                            val b64 = AttachmentProcessor.encodeImageBase64Jpeg(img.localPath)
+                            if (!b64.isNullOrBlank()) {
+                                contentParts.put(
+                                    JSONObject().apply {
+                                        put("type", "image_url")
+                                        put(
+                                            "image_url",
+                                            JSONObject().put("url", "data:image/jpeg;base64,$b64")
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                        obj.put("content", contentParts)
+                    }
                 }
                 is OpenAiMessage.Assistant -> {
                     obj.put("role", "assistant")
