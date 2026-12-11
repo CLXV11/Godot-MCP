@@ -122,7 +122,7 @@ All 13 provider presets are accessible through a unified searchable modal picker
 
 ## Connecting to Godot 4 MCP
 
-1. **Install the Editor Plugin (`v0.4.0`):** Copy `addons/godot_mcp_android/` (or extract `godot_mcp_android_v0.4.0.zip`) into your Godot 4 project's `res://addons/godot_mcp_android` directory and enable **Godot MCP Android** in **Project -> Project Settings -> Plugins**.
+1. **Install the Editor Plugin (`v0.4.0`):** Copy `addons/godot_mcp_android/` (or extract `godot_mcp_android_v0.4.0.zip`) into your Godot `4.0 – 4.8` project's `res://addons/godot_mcp_android` directory and enable **Godot MCP Android** in **Project -> Project Settings -> Plugins**.
    - Default HTTP JSON-RPC endpoint: `http://127.0.0.1:8765` (`POST /` or `POST /rpc`, `GET /health`)
    - Companion WebSocket server: `ws://127.0.0.1:8766`
    - Built-in dock updater checks `CLXV11/Godot-MCP` releases for `godot_mcp_android_*.zip`.
