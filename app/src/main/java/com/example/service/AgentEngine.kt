@@ -728,7 +728,7 @@ class AgentEngine private constructor(
         if (targetIndex < 0) return
 
         val originalAttachments = stateSnapshot.steps[targetIndex].attachments
-        val preservedPriorSteps = stateSnapshot.steps.subList(0, targetIndex)
+        val preservedPriorSteps = stateSnapshot.steps.take(targetIndex)
         val sessionId = stateSnapshot.activeSessionId.ifBlank { ensureActiveSessionForPrompt(cleanText, originalAttachments) }
 
         _uiState.update { state ->

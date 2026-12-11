@@ -20,6 +20,8 @@ import com.example.network.AnthropicToolResultItem
 import com.example.network.AnthropicToolUse
 import com.example.network.ContextBudgetManager
 import com.example.network.HttpClients
+import com.example.network.McpBridgeException
+import com.example.network.McpJsonRpcClient
 import com.example.network.OpenAiLlmClient
 import com.example.network.OpenAiMessage
 import com.example.network.OpenAiToolCall
@@ -552,6 +554,70 @@ class BridgeNetworkUnitTest {
         assertEquals("طلبان متبقيان", ar.rateLimitRemaining(2))
         assertEquals("5 طلبات متبقية", ar.rateLimitRemaining(5))
         assertEquals("15 طلباً متبقياً", ar.rateLimitRemaining(15))
+    }
+
+    @Test
+    fun `mcp client session init fallback ignores json-rpc tool errors mentioning 404 or session`() {
+        val client = McpJsonRpcClient()
+
+        // JSON-RPC -32602 unknown tool / bad param whose text mentions 404 or session must NOT trigger re-init
+        assertFalse(
+            client.shouldRetryWithSessionInit(
+                McpBridgeException(
+                    message = "JSON-RPC error (-32602): unknown tool: session_404_check",
+                    jsonRpcErrorCode = -32602
+                )
+            )
+        )
+        assertFalse(
+            client.shouldRetryWithSessionInit(
+                McpBridgeException(
+                    message = "JSON-RPC error (-32601): method not found: initialize_extra",
+                    jsonRpcErrorCode = -32601
+                )
+            )
+        )
+
+        // HTTP 400 / 404 or explicit uninitialized session errors SHOULD trigger initialize fallback
+        assertTrue(
+            client.shouldRetryWithSessionInit(
+                McpBridgeException(message = "MCP HTTP 400: Missing Mcp-Session-Id", httpStatusCode = 400)
+            )
+        )
+        assertTrue(
+            client.shouldRetryWithSessionInit(
+                McpBridgeException(message = "MCP HTTP 404: Session not found", httpStatusCode = 404)
+            )
+        )
+        assertTrue(
+            client.shouldRetryWithSessionInit(
+                McpBridgeException(message = "JSON-RPC error (-32000): Server not initialized", jsonRpcErrorCode = -32000)
+            )
+        )
+    }
+
+    @Test
+    fun `mcp client clears session when switching server url and parses sse payloads`() {
+        val client = McpJsonRpcClient()
+        assertEquals("http://127.0.0.1:8765", client.normalizeMcpUrl("   "))
+        assertEquals("http://192.168.1.40:8765/rpc", client.normalizeMcpUrl("192.168.1.40:8765/rpc"))
+
+        client.setSessionForTest("http://127.0.0.1:8765/rpc", "sess-alpha")
+        client.ensureSessionMatchesUrl("http://127.0.0.1:8765/rpc")
+        assertEquals("sess-alpha", client.peekSessionId())
+
+        // Switching server URL must invalidate stale Mcp-Session-Id
+        client.ensureSessionMatchesUrl("http://192.168.1.40:8765/rpc")
+        assertNull(client.peekSessionId())
+
+        val ssePayload = """
+            event: message
+            data: {"jsonrpc":"2.0","id":1,"result":{"ok":true}}
+        """.trimIndent()
+        assertEquals(
+            """{"jsonrpc":"2.0","id":1,"result":{"ok":true}}""",
+            client.extractJsonFromBody(ssePayload)
+        )
     }
 }
 

@@ -9,7 +9,7 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
 [![Android API](https://img.shields.io/badge/Android-SDK%2024--36-3DDC84?style=flat-square&logo=android&logoColor=white)](app/build.gradle.kts)
-[![Godot 4](https://img.shields.io/badge/Godot%204-MCP%20Bridge-478CBF?style=flat-square&logo=godotengine&logoColor=white)](app/src/main/java/com/example/network/McpJsonRpcClient.kt)
+[![Godot 4](https://img.shields.io/badge/Godot%204-Plugin%20v0.4.0-478CBF?style=flat-square&logo=godotengine&logoColor=white)](addons/godot_mcp_android/plugin.cfg)
 [![Firebase AI Logic](https://img.shields.io/badge/Firebase-AI%20Logic-DD2C00?style=flat-square&logo=firebase&logoColor=white)](app/src/main/java/com/example/ai/GeminiThinkingClient.kt)
 [![GitHub Actions](https://img.shields.io/badge/CI-APK%20Build-2088FF?style=flat-square&logo=githubactions&logoColor=white)](.github/workflows/build-apk.yml)
 
@@ -17,7 +17,7 @@
 
 ---
 
-Godot MCP replaces raw terminal loops on Android with a neutral matte-obsidian Jetpack Compose controller. It connects directly to a local Godot 4 Model Context Protocol (MCP) server over HTTP/JSON-RPC 2.0 and runs an autonomous, persistent multi-turn agent loop across OpenAI-compatible endpoints, Anthropic Messages, and Firebase AI Logic—with multimodal image/file attachments, live session history, and foreground background execution.
+Godot MCP replaces raw terminal loops on Android with a neutral matte-obsidian Jetpack Compose controller paired with the **Godot MCP Android (`v0.4.0`)** editor plugin. It connects directly to a local or ADB-tunneled Godot 4 MCP server over HTTP/JSON-RPC 2.0 (`22` built-in scene, script, filesystem, and diagnostic tools) and runs an autonomous, persistent multi-turn agent loop across OpenAI-compatible endpoints, Anthropic Messages, and Firebase AI Logic—with multimodal image/file attachments, live session history, and foreground background execution.
 
 ---
 
@@ -90,6 +90,8 @@ All 13 provider presets are accessible through a unified searchable modal picker
 ```text
 .
 ├── .github/workflows/build-apk.yml       # CI pipeline: unit tests + debug APK artifact
+├── addons/godot_mcp_android/             # Godot 4 Editor Plugin (v0.4.0, 22 MCP tools, HTTP :8765 / WS :8766)
+├── docs/release/                         # Vector release banners, architecture blueprint, and module icons
 ├── app/
 │   ├── build.gradle.kts                  # AGP 9.1.1, Compose BOM, DataStore, OkHttp, Firebase AI
 │   └── src/
@@ -111,6 +113,7 @@ All 13 provider presets are accessible through a unified searchable modal picker
 │       │   ├── viewmodel/                # AgentViewModel (UI lifecycle bridge to AgentEngine)
 │       │   └── MainActivity.kt           # Edge-to-edge host + instant splash handoff
 │       └── test/java/com/example/        # BridgeNetworkUnitTest, ExampleUnitTest, ExampleRobolectricTest
+├── godot_mcp_android_v0.4.0.zip          # Ready-to-install Godot 4 plugin archive
 ├── gradle/libs.versions.toml             # Centralized dependency catalog
 └── .env.example                          # Secrets Gradle Plugin template
 ```
@@ -119,15 +122,22 @@ All 13 provider presets are accessible through a unified searchable modal picker
 
 ## Connecting to Godot 4 MCP
 
-When running Godot 4 and its MCP HTTP server on your workstation (`127.0.0.1:8765`), forward the port to your Android device or emulator over ADB:
+1. **Install the Editor Plugin (`v0.4.0`):** Copy `addons/godot_mcp_android/` (or extract `godot_mcp_android_v0.4.0.zip`) into your Godot 4 project's `res://addons/godot_mcp_android` directory and enable **Godot MCP Android** in **Project -> Project Settings -> Plugins**.
+   - Default HTTP JSON-RPC endpoint: `http://127.0.0.1:8765` (`POST /` or `POST /rpc`, `GET /health`)
+   - Companion WebSocket server: `ws://127.0.0.1:8766`
+   - Built-in dock updater checks `CLXV11/Godot-MCP` releases for `godot_mcp_android_*.zip`.
+2. **Bridge Connection:**
+   - **Godot 4 running on the same Android device:** Keep the default `http://127.0.0.1:8765` in Settings.
+   - **Godot 4 running on desktop / workstation:** Forward port `8765` to your Android device over ADB:
 
 ```bash
 adb reverse tcp:8765 tcp:8765
 ```
 
-1. Open **Settings** inside the app and verify **Godot MCP URL** is set to `http://127.0.0.1:8765`.
-2. Tap the provider row under **Connection** to select a provider, paste one or more API keys (one per line for automatic `429` rotation), and tap **Verify & Load Models**.
-3. Tap **Test Connection** to verify both Godot `tools/list` discovery and the selected LLM endpoint before running prompts.
+3. **Configure Provider & Verify:**
+   - Open **Settings** inside the app and verify **Godot MCP URL** is set to `http://127.0.0.1:8765`.
+   - Tap the provider row under **Connection** to select a provider, paste one or more API keys (one per line for automatic `429` rotation), and tap **Verify & Load Models**.
+   - Tap **Test Connection** to verify both Godot `tools/list` discovery (`22` tools) and the selected LLM endpoint before running prompts.
 
 ---
 

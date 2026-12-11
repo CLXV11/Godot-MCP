@@ -11,7 +11,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
 
-class McpBridgeException(message: String, cause: Throwable? = null) : Exception(message, cause)
+class McpBridgeException(
+    message: String,
+    cause: Throwable? = null,
+    val httpStatusCode: Int? = null,
+    val jsonRpcErrorCode: Int? = null
+) : Exception(message, cause)
 
 class McpJsonRpcClient(
     private val clientProvider: () -> OkHttpClient = { HttpClients.sharedClient }
@@ -25,12 +30,30 @@ class McpJsonRpcClient(
     @Volatile
     private var lastSessionId: String? = null
 
+    @Volatile
+    private var lastSessionUrl: String? = null
+
+    internal fun setSessionForTest(url: String, sessionId: String?) {
+        lastSessionUrl = normalizeMcpUrl(url)
+        lastSessionId = sessionId
+    }
+
+    internal fun peekSessionId(): String? = lastSessionId
+
+    internal fun ensureSessionMatchesUrl(normalizedUrl: String) {
+        if (lastSessionUrl != normalizedUrl) {
+            lastSessionId = null
+            lastSessionUrl = normalizedUrl
+        }
+    }
+
     suspend fun testConnection(mcpUrl: String, userAgent: String): List<McpTool> =
         listTools(mcpUrl = mcpUrl, userAgent = userAgent)
 
     suspend fun listTools(mcpUrl: String, userAgent: String): List<McpTool> =
         withContext(Dispatchers.IO) {
             val normalizedUrl = normalizeMcpUrl(mcpUrl)
+            ensureSessionMatchesUrl(normalizedUrl)
             val responseJson = try {
                 executeRpcWithInitFallback(
                     url = normalizedUrl,
@@ -78,6 +101,7 @@ class McpJsonRpcClient(
         argumentsJson: String
     ): McpToolCallResult = withContext(Dispatchers.IO) {
         val normalizedUrl = normalizeMcpUrl(mcpUrl)
+        ensureSessionMatchesUrl(normalizedUrl)
         val parsedArgs = parseArgumentsObject(argumentsJson)
         val params = JSONObject().apply {
             put("name", toolName)
@@ -139,13 +163,7 @@ class McpJsonRpcClient(
         return try {
             executeSingleRpc(url, userAgent, method, params)
         } catch (e: McpBridgeException) {
-            val msg = e.message.orEmpty().lowercase()
-            val needsInit = "not initialized" in msg ||
-                "session" in msg ||
-                "initialize" in msg ||
-                "400" in msg ||
-                "404" in msg
-            if (needsInit) {
+            if (shouldRetryWithSessionInit(e)) {
                 lastSessionId = null
                 initializeSession(url, userAgent)
                 executeSingleRpc(url, userAgent, method, params)
@@ -155,7 +173,25 @@ class McpJsonRpcClient(
         }
     }
 
+    internal fun shouldRetryWithSessionInit(error: McpBridgeException): Boolean {
+        if (error.httpStatusCode == 400 || error.httpStatusCode == 404) {
+            return true
+        }
+        val rpcCode = error.jsonRpcErrorCode
+        // Standard JSON-RPC request/method/param/parse errors must never trigger session re-initialization.
+        if (rpcCode != null && rpcCode in -32700..-32600) {
+            return false
+        }
+        val msg = error.message.orEmpty().lowercase()
+        return "not initialized" in msg ||
+            "missing session" in msg ||
+            "invalid session" in msg ||
+            "session expired" in msg ||
+            "mcp-session-id" in msg
+    }
+
     private fun initializeSession(url: String, userAgent: String) {
+        lastSessionUrl = url
         val initParams = JSONObject().apply {
             put("protocolVersion", "2024-11-05")
             put("capabilities", JSONObject())
@@ -216,7 +252,10 @@ class McpJsonRpcClient(
             val rawBody = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val snippet = rawBody.take(400).ifBlank { response.message }
-                throw McpBridgeException("MCP HTTP ${response.code}: $snippet")
+                throw McpBridgeException(
+                    message = "MCP HTTP ${response.code}: $snippet",
+                    httpStatusCode = response.code
+                )
             }
 
             if (rawBody.isBlank()) {
@@ -236,14 +275,17 @@ class McpJsonRpcClient(
                 val errObj = parsed.optJSONObject("error")
                 val code = errObj?.optInt("code", -1) ?: -1
                 val errMsg = errObj?.optString("message") ?: parsed.optString("error")
-                throw McpBridgeException("JSON-RPC error ($code): $errMsg")
+                throw McpBridgeException(
+                    message = "JSON-RPC error ($code): $errMsg",
+                    jsonRpcErrorCode = code
+                )
             }
 
             return parsed
         }
     }
 
-    private fun extractJsonFromBody(rawBody: String): String? {
+    internal fun extractJsonFromBody(rawBody: String): String? {
         val trimmed = rawBody.trim()
         if (trimmed.startsWith("{")) return trimmed
 
@@ -268,7 +310,7 @@ class McpJsonRpcClient(
         }
     }
 
-    private fun normalizeMcpUrl(raw: String): String {
+    internal fun normalizeMcpUrl(raw: String): String {
         val trimmed = raw.trim().ifBlank { "http://127.0.0.1:8765" }
         return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
             trimmed
