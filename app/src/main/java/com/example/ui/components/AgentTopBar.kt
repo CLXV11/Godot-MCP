@@ -162,7 +162,7 @@ private fun InlineStatusDot(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 2.dp, horizontal = 2.dp),
+            .padding(vertical = 6.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (state == ConnectionState.CHECKING) {

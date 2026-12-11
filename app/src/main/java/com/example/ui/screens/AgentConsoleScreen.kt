@@ -291,14 +291,14 @@ private fun MinimalRunStatusLine(
             IconButton(
                 onClick = onClear,
                 modifier = Modifier
-                    .size(30.dp)
+                    .minimumInteractiveComponentSize()
                     .testTag("clear_console_button")
             ) {
                 Icon(
                     imageVector = Icons.Outlined.DeleteOutline,
                     contentDescription = strings.clearConsoleDesc,
                     tint = TextMuted,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(17.dp)
                 )
             }
         }

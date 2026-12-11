@@ -33,7 +33,8 @@ sealed interface AnthropicMessage {
     data class UserText(val text: String) : AnthropicMessage
     data class AssistantTurn(
         val text: String?,
-        val toolUses: List<AnthropicToolUse> = emptyList()
+        val toolUses: List<AnthropicToolUse> = emptyList(),
+        val rawThinkingBlocksJson: List<String> = emptyList()
     ) : AnthropicMessage
 
     data class UserToolResults(val results: List<AnthropicToolResultItem>) : AnthropicMessage
@@ -45,7 +46,8 @@ data class AnthropicChatTurnResult(
     val toolUses: List<AnthropicToolUse>,
     val stopReason: String?,
     val usage: TokenUsage?,
-    val rateLimit: RateLimitInfo?
+    val rateLimit: RateLimitInfo?,
+    val rawThinkingBlocksJson: List<String> = emptyList()
 )
 
 class AnthropicLlmClient(
@@ -229,6 +231,11 @@ class AnthropicLlmClient(
                 is AnthropicMessage.AssistantTurn -> {
                     obj.put("role", "assistant")
                     val blocks = JSONArray()
+                    for (rawThinking in msg.rawThinkingBlocksJson) {
+                        runCatching { JSONObject(rawThinking) }.getOrNull()?.let { thinkingObj ->
+                            blocks.put(thinkingObj)
+                        }
+                    }
                     if (!msg.text.isNullOrBlank()) {
                         blocks.put(
                             JSONObject().apply {
@@ -295,7 +302,7 @@ class AnthropicLlmClient(
         return array
     }
 
-    private fun parseMessagesResponse(rawBody: String, rateLimit: RateLimitInfo?): AnthropicChatTurnResult {
+    internal fun parseMessagesResponse(rawBody: String, rateLimit: RateLimitInfo?): AnthropicChatTurnResult {
         val root = try {
             JSONObject(rawBody)
         } catch (e: Exception) {
@@ -309,6 +316,7 @@ class AnthropicLlmClient(
 
         val textParts = mutableListOf<String>()
         val reasoningParts = mutableListOf<String>()
+        val rawThinkingBlocks = mutableListOf<String>()
         val toolUses = mutableListOf<AnthropicToolUse>()
 
         val contentArr = root.optJSONArray("content")
@@ -321,8 +329,12 @@ class AnthropicLlmClient(
                         if (t.isNotEmpty()) textParts.add(t)
                     }
                     "thinking" -> {
+                        rawThinkingBlocks.add(block.toString())
                         val t = block.optString("thinking", "")
                         if (t.isNotEmpty()) reasoningParts.add(t)
+                    }
+                    "redacted_thinking" -> {
+                        rawThinkingBlocks.add(block.toString())
                     }
                     "tool_use" -> {
                         val id = block.optString("id", "toolu_$i")
@@ -360,7 +372,8 @@ class AnthropicLlmClient(
             toolUses = toolUses,
             stopReason = stopReason,
             usage = usage,
-            rateLimit = rateLimit
+            rateLimit = rateLimit,
+            rawThinkingBlocksJson = rawThinkingBlocks
         )
     }
 

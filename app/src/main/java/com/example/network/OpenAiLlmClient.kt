@@ -144,7 +144,8 @@ class OpenAiLlmClient(
         preferredPreset: LlmProviderPreset,
         customBaseUrl: String,
         userAgent: String,
-        anthropicClient: AnthropicLlmClient
+        anthropicClient: AnthropicLlmClient,
+        onKeyRotated: (Int) -> Unit = {}
     ): KeyVerificationResult = withContext(Dispatchers.IO) {
         val cleanKey = ApiKeyDetector.firstKeyFromInput(apiKey)
         val allKeysRaw = apiKey.trim()
@@ -196,7 +197,7 @@ class OpenAiLlmClient(
         val exactPreset = ApiKeyDetector.detectExactPreset(allKeysRaw)
         if (preferredPreset == LlmProviderPreset.CUSTOM && exactPreset == null && cleanBase.isNotBlank()) {
             try {
-                val outcome = fetchModels(cleanBase, allKeysRaw, userAgent)
+                val outcome = fetchModels(cleanBase, allKeysRaw, userAgent, onKeyRotated = onKeyRotated)
                 return@withContext KeyVerificationResult(
                     isSuccess = true,
                     matchedPreset = LlmProviderPreset.CUSTOM,
@@ -232,9 +233,9 @@ class OpenAiLlmClient(
             for (url in urlsToTry) {
                 try {
                     val outcome = if (preset.protocol == ApiProtocol.ANTHROPIC_MESSAGES) {
-                        anthropicClient.fetchModels(url, allKeysRaw, userAgent)
+                        anthropicClient.fetchModels(url, allKeysRaw, userAgent, onKeyRotated = onKeyRotated)
                     } else {
-                        fetchModels(url, allKeysRaw, userAgent)
+                        fetchModels(url, allKeysRaw, userAgent, onKeyRotated = onKeyRotated)
                     }
 
                     val singleTarget = candidates.size == 1 && url == cleanBase

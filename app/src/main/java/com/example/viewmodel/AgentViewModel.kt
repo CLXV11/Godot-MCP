@@ -96,44 +96,63 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setLanguage(language: AppLanguage) {
+        _uiState.update { state ->
+            val updatedSettings = state.settings.copy(language = language)
+            val updatedLlmStatus = if (state.llmStatus.state == ConnectionState.UNKNOWN ||
+                updatedSettings.providerPreset.protocol == ApiProtocol.GEMINI_HIGH_THINKING
+            ) {
+                state.llmStatus.copy(summary = formatLlmSummary(updatedSettings))
+            } else {
+                state.llmStatus
+            }
+            state.copy(
+                settings = updatedSettings,
+                llmStatus = updatedLlmStatus
+            )
+        }
         viewModelScope.launch {
             settingsRepository.setLanguage(language)
         }
     }
 
     fun saveSettings(newSettings: AgentSettings) {
+        _uiState.update { state ->
+            val strings = stringsFor(newSettings.language)
+            val providerChanged = newSettings.providerPreset != state.settings.providerPreset
+            val keyChanged = newSettings.apiKey.trim() != state.settings.apiKey.trim()
+            state.copy(
+                settings = newSettings,
+                llmStatus = ServiceStatus(ConnectionState.UNKNOWN, formatLlmSummary(newSettings)),
+                mcpStatus = if (newSettings.mcpUrl != state.settings.mcpUrl) {
+                    ServiceStatus(ConnectionState.UNKNOWN, strings.mcpIdle)
+                } else {
+                    state.mcpStatus
+                },
+                discoveredModels = if (providerChanged || keyChanged) emptyList() else state.discoveredModels,
+                keyVerificationStatus = if (providerChanged || keyChanged) null else state.keyVerificationStatus,
+                activeKeyIndex = if (keyChanged) 0 else state.activeKeyIndex
+            )
+        }
         viewModelScope.launch {
             settingsRepository.saveSettings(newSettings)
-            _uiState.update { state ->
-                val strings = stringsFor(newSettings.language)
-                val providerChanged = newSettings.providerPreset != state.settings.providerPreset
-                val keyChanged = newSettings.apiKey.trim() != state.settings.apiKey.trim()
-                state.copy(
-                    llmStatus = ServiceStatus(ConnectionState.UNKNOWN, formatLlmSummary(newSettings)),
-                    mcpStatus = if (newSettings.mcpUrl != state.settings.mcpUrl) {
-                        ServiceStatus(ConnectionState.UNKNOWN, strings.mcpIdle)
-                    } else {
-                        state.mcpStatus
-                    },
-                    discoveredModels = if (providerChanged || keyChanged) emptyList() else state.discoveredModels,
-                    keyVerificationStatus = if (providerChanged || keyChanged) null else state.keyVerificationStatus,
-                    activeKeyIndex = if (keyChanged) 0 else state.activeKeyIndex
-                )
-            }
         }
     }
 
     fun resetSettings() {
+        val defaults = AgentSettings()
+        _uiState.update {
+            it.copy(
+                settings = defaults,
+                llmStatus = ServiceStatus(ConnectionState.UNKNOWN, formatLlmSummary(defaults)),
+                mcpStatus = ServiceStatus(ConnectionState.UNKNOWN, stringsFor(defaults.language).mcpIdle),
+                discoveredModels = emptyList(),
+                keyVerificationStatus = null,
+                latestRateLimit = null,
+                activeKeyIndex = 0
+            )
+        }
         viewModelScope.launch {
             settingsRepository.resetDefaults()
-            _uiState.update {
-                it.copy(
-                    discoveredModels = emptyList(),
-                    keyVerificationStatus = null,
-                    latestRateLimit = null,
-                    activeKeyIndex = 0
-                )
-            }
         }
     }
 
@@ -199,7 +218,10 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                 preferredPreset = draftSettings.providerPreset,
                 customBaseUrl = draftSettings.llmBaseUrl,
                 userAgent = draftSettings.userAgent,
-                anthropicClient = anthropicClient
+                anthropicClient = anthropicClient,
+                onKeyRotated = { nextIdx ->
+                    _uiState.update { it.copy(activeKeyIndex = nextIdx) }
+                }
             )
 
             if (result.isSuccess) {
@@ -924,7 +946,8 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             messages.add(
                 AnthropicMessage.AssistantTurn(
                     text = turnResult.assistantText.ifBlank { null },
-                    toolUses = turnResult.toolUses
+                    toolUses = turnResult.toolUses,
+                    rawThinkingBlocksJson = turnResult.rawThinkingBlocksJson
                 )
             )
 
@@ -1079,7 +1102,7 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            nextInput = "Tool execution results:\n${resultsArray.toString(2)}\nDecide the next tool_calls or provide final_answer."
+            nextInput = "Tool execution results:\n${resultsArray.toString()}\nDecide the next tool_calls or provide final_answer."
         }
 
         appendStep(

@@ -476,14 +476,17 @@ fun SettingsScreen(
                                 },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                 trailingIcon = {
-                                    IconButton(onClick = { showApiKey = !showApiKey }) {
+                                    IconButton(
+                                        onClick = { showApiKey = !showApiKey },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
                                         Icon(
                                             imageVector = if (showApiKey) {
                                                 Icons.Outlined.VisibilityOff
                                             } else {
                                                 Icons.Outlined.Visibility
                                             },
-                                            contentDescription = null,
+                                            contentDescription = strings.toggleApiKeyVisibilityDesc,
                                             tint = TextMuted,
                                             modifier = Modifier.size(18.dp)
                                         )
@@ -682,7 +685,7 @@ fun SettingsScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Remove,
-                                    contentDescription = null,
+                                    contentDescription = strings.decreaseMaxStepsDesc,
                                     tint = TextSecondary,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -702,7 +705,7 @@ fun SettingsScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Add,
-                                    contentDescription = null,
+                                    contentDescription = strings.increaseMaxStepsDesc,
                                     tint = TextSecondary,
                                     modifier = Modifier.size(18.dp)
                                 )

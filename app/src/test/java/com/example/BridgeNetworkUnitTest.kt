@@ -154,12 +154,12 @@ class BridgeNetworkUnitTest {
         val en = stringsFor(AppLanguage.ENGLISH)
         val ar = stringsFor(AppLanguage.ARABIC)
 
-        assertTrue(en.samplePrompts.none { arabicCharRegex.containsMatchIn(it) })
         assertFalse(arabicCharRegex.containsMatchIn(en.settingsTitle))
         assertFalse(arabicCharRegex.containsMatchIn(en.verifyKeyAndModels))
-        assertTrue(ar.samplePrompts.all { arabicCharRegex.containsMatchIn(it) })
+        assertFalse(arabicCharRegex.containsMatchIn(en.reasoningSupportedHint))
         assertTrue(arabicCharRegex.containsMatchIn(ar.settingsTitle))
         assertTrue(arabicCharRegex.containsMatchIn(ar.verifyKeyAndModels))
+        assertTrue(arabicCharRegex.containsMatchIn(ar.reasoningSupportedHint))
     }
 
     @Test
@@ -306,5 +306,18 @@ class BridgeNetworkUnitTest {
             ModelCapabilityInspector.inspect(LlmProviderPreset.GROQ, "llama-3.3-70b-versatile")
                 .hasAdjustableThinkingOrEffort
         )
+    }
+
+    @Test
+    fun `anthropic assistant turn retains raw thinking block signatures alongside tool_use`() {
+        val rawThinking = """{"type":"thinking","thinking":"Inspect scene first","signature":"sig_abc123"}"""
+        val turn = AnthropicMessage.AssistantTurn(
+            text = null,
+            toolUses = listOf(AnthropicToolUse(id = "toolu_01", name = "get_scene_tree", argumentsJson = "{}")),
+            rawThinkingBlocksJson = listOf(rawThinking)
+        )
+        assertEquals(1, turn.rawThinkingBlocksJson.size)
+        assertTrue(turn.rawThinkingBlocksJson.first().contains("sig_abc123"))
+        assertEquals("get_scene_tree", turn.toolUses.first().name)
     }
 }

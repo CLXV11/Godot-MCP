@@ -22,8 +22,6 @@ data class AppStrings(
     val saveSettings: String,
     val resetDefaults: String,
     val agentHeading: String,
-    val fetchToolsCount: (Int) -> String,
-    val samplePrompts: List<String>,
     val highThinkingActiveDesc: String,
     val highThinkingEnableDesc: String,
     val mcpIdle: String,
@@ -59,7 +57,6 @@ data class AppStrings(
     val sectionMaxSteps: String,
     val godotMcpLabel: String,
     val llmApiLabel: String,
-    val providerOpenAi: String,
     val providerGeminiHigh: String,
     val mcpUrlLabel: String,
     val llmBaseUrlLabel: String,
@@ -76,7 +73,6 @@ data class AppStrings(
     val maxStepsReachedTitle: (Int) -> String,
     val maxStepsReachedBody: (Int) -> String,
     val stepCounterLabel: (Int, Int) -> String,
-    val toggleLanguageDesc: String,
     val verifyKeyAndModels: String,
     val verifyingKeyLabel: String,
     val detectedKeyFormat: (String) -> String,
@@ -111,7 +107,10 @@ data class AppStrings(
     val effortMedium: String,
     val effortHigh: String,
     val reasoningSupportedHint: String,
-    val reasoningNotConfigurableHint: String
+    val reasoningNotConfigurableHint: String,
+    val toggleApiKeyVisibilityDesc: String,
+    val decreaseMaxStepsDesc: String,
+    val increaseMaxStepsDesc: String
 )
 
 val EnglishStrings = AppStrings(
@@ -131,12 +130,6 @@ val EnglishStrings = AppStrings(
     saveSettings = "Save",
     resetDefaults = "Reset defaults",
     agentHeading = "Godot 4 Agent",
-    fetchToolsCount = { count -> "Fetch tools ($count)" },
-    samplePrompts = listOf(
-        "Inspect the open Godot scene tree and list active nodes",
-        "Create a Player CharacterBody2D scene with Sprite2D and CollisionShape2D",
-        "Attach a basic 2D movement GDScript to the Player node"
-    ),
     highThinkingActiveDesc = "High thinking mode active",
     highThinkingEnableDesc = "Toggle high thinking mode",
     mcpIdle = "MCP Idle",
@@ -172,7 +165,6 @@ val EnglishStrings = AppStrings(
     sectionMaxSteps = "MAX AGENT STEPS",
     godotMcpLabel = "Godot MCP",
     llmApiLabel = "LLM API",
-    providerOpenAi = "OpenAI API",
     providerGeminiHigh = "Gemini High-Think",
     mcpUrlLabel = "Godot MCP URL",
     llmBaseUrlLabel = "LLM Base URL",
@@ -189,7 +181,6 @@ val EnglishStrings = AppStrings(
     maxStepsReachedTitle = { max -> "Max steps reached ($max)" },
     maxStepsReachedBody = { max -> "Stopped after reaching the limit of $max steps. Adjust Max Steps in Settings if needed." },
     stepCounterLabel = { step, max -> "Step $step/$max" },
-    toggleLanguageDesc = "Switch language",
     verifyKeyAndModels = "Verify & Load Models",
     verifyingKeyLabel = "Verifying…",
     detectedKeyFormat = { provider -> "Key format matches: $provider" },
@@ -224,7 +215,10 @@ val EnglishStrings = AppStrings(
     effortMedium = "Med",
     effortHigh = "High",
     reasoningSupportedHint = "Adjustable reasoning/thinking is supported by this model.",
-    reasoningNotConfigurableHint = "Selected model does not expose configurable reasoning effort."
+    reasoningNotConfigurableHint = "Selected model does not expose configurable reasoning effort.",
+    toggleApiKeyVisibilityDesc = "Toggle API key visibility",
+    decreaseMaxStepsDesc = "Decrease max steps",
+    increaseMaxStepsDesc = "Increase max steps"
 )
 
 val ArabicStrings = AppStrings(
@@ -244,12 +238,6 @@ val ArabicStrings = AppStrings(
     saveSettings = "حفظ",
     resetDefaults = "استعادة الافتراضي",
     agentHeading = "وكيل Godot 4",
-    fetchToolsCount = { count -> "جلب الأدوات ($count)" },
-    samplePrompts = listOf(
-        "افحص شجرة المشهد المفتوحة في Godot واعرض العقد الحالية",
-        "أنشئ مشهد Player من نوع CharacterBody2D مع Sprite2D و CollisionShape2D",
-        "أضف سكربت GDScript أساسي للحركة ثنائية الأبعاد على عقدة Player"
-    ),
     highThinkingActiveDesc = "وضع التفكير العالي مفعّل",
     highThinkingEnableDesc = "تبديل وضع التفكير العالي",
     mcpIdle = "MCP خامل",
@@ -285,7 +273,6 @@ val ArabicStrings = AppStrings(
     sectionMaxSteps = "الحد الأقصى للخطوات",
     godotMcpLabel = "خادم Godot MCP",
     llmApiLabel = "واجهة LLM API",
-    providerOpenAi = "OpenAI API",
     providerGeminiHigh = "Gemini تفكير عالٍ",
     mcpUrlLabel = "رابط خادم MCP (URL)",
     llmBaseUrlLabel = "الرابط الأساسي لـ LLM (Base URL)",
@@ -302,7 +289,6 @@ val ArabicStrings = AppStrings(
     maxStepsReachedTitle = { max -> "تم بلوغ الحد الأقصى للخطوات ($max)" },
     maxStepsReachedBody = { max -> "توقف الوكيل بعد تنفيذ $max خطوة. يمكنك زيادة الحد الأقصى من الإعدادات." },
     stepCounterLabel = { step, max -> "الخطوة $step/$max" },
-    toggleLanguageDesc = "تبديل اللغة",
     verifyKeyAndModels = "تحقق وجلب النماذج",
     verifyingKeyLabel = "جارٍ التحقق…",
     detectedKeyFormat = { provider -> "صيغة المفتاح تطابق: $provider" },
@@ -337,7 +323,10 @@ val ArabicStrings = AppStrings(
     effortMedium = "متوسط",
     effortHigh = "عالٍ",
     reasoningSupportedHint = "هذا النموذج يدعم ضبط مستوى التفكير والعمق فعلياً.",
-    reasoningNotConfigurableHint = "النموذج المختار لا يدعم تعديل مستوى التفكير."
+    reasoningNotConfigurableHint = "النموذج المختار لا يدعم تعديل مستوى التفكير.",
+    toggleApiKeyVisibilityDesc = "إظهار أو إخفاء مفتاح API",
+    decreaseMaxStepsDesc = "تقليل الحد الأقصى للخطوات",
+    increaseMaxStepsDesc = "زيادة الحد الأقصى للخطوات"
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {
