@@ -178,6 +178,8 @@ class GeminiThinkingClient {
             appendLine("Return ONLY a single valid JSON object (no markdown fences) using one of these shapes:")
             appendLine("""1) To call Godot MCP tools: {"thought":"brief reasoning in $answerLanguage","tool_calls":[{"name":"tool_name","arguments":{...}}]}""")
             appendLine("""2) When finished: {"thought":"brief reasoning in $answerLanguage","final_answer":"clear summary in $answerLanguage"}""")
+            appendLine("Error-handling rule: If any MCP tool returns an error (file not found, parse error, invalid args, or tool failure), do NOT guess file/node paths or retry the failing call in a loop.")
+            appendLine("At most check an authoritative listing/tree tool once if needed; otherwise stop calling tools immediately and return final_answer stating clearly that the task could not be completed and quoting the exact error.")
             appendLine()
             appendLine("Available Godot MCP tools JSON:")
             appendLine(toolCatalog.toString())

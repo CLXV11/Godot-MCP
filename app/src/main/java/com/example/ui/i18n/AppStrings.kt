@@ -110,7 +110,13 @@ data class AppStrings(
     val reasoningNotConfigurableHint: String,
     val toggleApiKeyVisibilityDesc: String,
     val decreaseMaxStepsDesc: String,
-    val increaseMaxStepsDesc: String
+    val increaseMaxStepsDesc: String,
+    val toolFailureAbortMessage: (String, String, Int) -> String,
+    val backgroundChannelName: String,
+    val backgroundNotifTitle: String,
+    val backgroundNotifRunning: (Int, Int, String?) -> String,
+    val backgroundNotifStarting: String,
+    val backgroundNotifStopAction: String
 )
 
 val EnglishStrings = AppStrings(
@@ -218,7 +224,21 @@ val EnglishStrings = AppStrings(
     reasoningNotConfigurableHint = "Selected model does not expose configurable reasoning effort.",
     toggleApiKeyVisibilityDesc = "Toggle API key visibility",
     decreaseMaxStepsDesc = "Decrease max steps",
-    increaseMaxStepsDesc = "Increase max steps"
+    increaseMaxStepsDesc = "Increase max steps",
+    toolFailureAbortMessage = { toolName, exactError, errorCount ->
+        "Task could not be completed and was stopped cleanly after $errorCount tool errors (failing tool: $toolName).\n\nExact error:\n$exactError"
+    },
+    backgroundChannelName = "Agent Background Execution",
+    backgroundNotifTitle = "Godot MCP Agent Running",
+    backgroundNotifRunning = { step, maxSteps, toolName ->
+        if (toolName.isNullOrBlank()) {
+            "Step $step of $maxSteps · Thinking…"
+        } else {
+            "Step $step of $maxSteps · $toolName"
+        }
+    },
+    backgroundNotifStarting = "Running Godot MCP agent loop in background…",
+    backgroundNotifStopAction = "Stop"
 )
 
 val ArabicStrings = AppStrings(
@@ -326,7 +346,21 @@ val ArabicStrings = AppStrings(
     reasoningNotConfigurableHint = "النموذج المختار لا يدعم تعديل مستوى التفكير.",
     toggleApiKeyVisibilityDesc = "إظهار أو إخفاء مفتاح API",
     decreaseMaxStepsDesc = "تقليل الحد الأقصى للخطوات",
-    increaseMaxStepsDesc = "زيادة الحد الأقصى للخطوات"
+    increaseMaxStepsDesc = "زيادة الحد الأقصى للخطوات",
+    toolFailureAbortMessage = { toolName, exactError, errorCount ->
+        "تعذّر إكمال المهمة وتم إيقاف التنفيذ تلقائياً بعد $errorCount أخطاء متكررة (الأداة: $toolName).\n\nنص الخطأ الفعلي:\n$exactError"
+    },
+    backgroundChannelName = "تنفيذ الوكيل في الخلفية",
+    backgroundNotifTitle = "وكيل Godot MCP يعمل في الخلفية",
+    backgroundNotifRunning = { step, maxSteps, toolName ->
+        if (toolName.isNullOrBlank()) {
+            "الخطوة $step من $maxSteps · جارٍ التحليل…"
+        } else {
+            "الخطوة $step من $maxSteps · $toolName"
+        }
+    },
+    backgroundNotifStarting = "جارٍ تشغيل حلقة وكيل Godot MCP في الخلفية…",
+    backgroundNotifStopAction = "إيقاف"
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {

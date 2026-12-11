@@ -7,6 +7,7 @@ import com.example.model.AppLanguage
 import com.example.model.LlmProviderPreset
 import com.example.model.ModelCapabilityInspector
 import com.example.model.TokenUsage
+import com.example.model.ToolFailureTracker
 import com.example.network.AnthropicLlmClient
 import com.example.network.AnthropicMessage
 import com.example.network.AnthropicToolResultItem
@@ -319,5 +320,83 @@ class BridgeNetworkUnitTest {
         assertEquals(1, turn.rawThinkingBlocksJson.size)
         assertTrue(turn.rawThinkingBlocksJson.first().contains("sig_abc123"))
         assertEquals("get_scene_tree", turn.toolUses.first().name)
+    }
+
+    @Test
+    fun `tool failure tracker allows one retry then trips on two consecutive errors`() {
+        val tracker = ToolFailureTracker()
+
+        val first = tracker.recordResult(
+            toolName = "read_file",
+            argumentsJson = """{ "path": "res://missing.gd" }""",
+            isError = true,
+            errorDetail = "File not found: res://missing.gd"
+        )
+        assertFalse(first.shouldAbort)
+        assertEquals(1, first.consecutiveErrors)
+
+        val second = tracker.recordResult(
+            toolName = "list_dir",
+            argumentsJson = """{ "path": "res://unknown" }""",
+            isError = true,
+            errorDetail = "Directory does not exist"
+        )
+        assertTrue(second.shouldAbort)
+        assertEquals("list_dir", second.failedToolName)
+        assertEquals("Directory does not exist", second.exactError)
+        assertEquals(2, second.consecutiveErrors)
+        assertEquals(2, second.totalErrors)
+    }
+
+    @Test
+    fun `tool failure tracker resets consecutive streak on success but aborts repeated failing approach`() {
+        val tracker = ToolFailureTracker()
+
+        val firstFail = tracker.recordResult(
+            toolName = "parse_scene",
+            argumentsJson = """{"scene":"res://player.tscn"}""",
+            isError = true,
+            errorDetail = "Parse error at line 12"
+        )
+        assertFalse(firstFail.shouldAbort)
+
+        val success = tracker.recordResult(
+            toolName = "get_scene_tree",
+            argumentsJson = "{}",
+            isError = false,
+            errorDetail = ""
+        )
+        assertFalse(success.shouldAbort)
+        assertEquals(0, success.consecutiveErrors)
+
+        val repeatedFail = tracker.recordResult(
+            toolName = "parse_scene",
+            argumentsJson = "{ \"scene\" : \"res://player.tscn\" }",
+            isError = true,
+            errorDetail = "Parse error at line 12"
+        )
+        assertTrue(repeatedFail.shouldAbort)
+        assertEquals("parse_scene", repeatedFail.failedToolName)
+        assertEquals(1, repeatedFail.consecutiveErrors)
+        assertEquals(2, repeatedFail.totalErrors)
+    }
+
+    @Test
+    fun `abort and background notification strings preserve english and arabic separation`() {
+        val arabicCharRegex = Regex("[\\u0600-\\u06FF]")
+        val en = stringsFor(AppLanguage.ENGLISH)
+        val ar = stringsFor(AppLanguage.ARABIC)
+
+        val enAbort = en.toolFailureAbortMessage("read_file", "File not found", 2)
+        val arAbort = ar.toolFailureAbortMessage("read_file", "File not found", 2)
+        assertFalse(arabicCharRegex.containsMatchIn(enAbort))
+        assertTrue(enAbort.contains("read_file") && enAbort.contains("File not found"))
+        assertTrue(arabicCharRegex.containsMatchIn(arAbort))
+        assertTrue(arAbort.contains("read_file") && arAbort.contains("File not found"))
+
+        assertFalse(arabicCharRegex.containsMatchIn(en.backgroundNotifTitle))
+        assertFalse(arabicCharRegex.containsMatchIn(en.backgroundNotifRunning(2, 10, "edit_node")))
+        assertTrue(arabicCharRegex.containsMatchIn(ar.backgroundNotifTitle))
+        assertTrue(arabicCharRegex.containsMatchIn(ar.backgroundNotifRunning(2, 10, "edit_node")))
     }
 }

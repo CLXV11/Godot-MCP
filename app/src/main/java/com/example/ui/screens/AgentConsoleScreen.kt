@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
@@ -60,6 +66,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.model.AgentConsoleUiState
 import com.example.model.AgentRunStatus
 import com.example.model.ApiProtocol
@@ -96,8 +103,36 @@ fun AgentConsoleScreen(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    val context = LocalContext.current
     var promptText by rememberSaveable { mutableStateOf("") }
     var showToolsSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingPromptForPermission by rememberSaveable { mutableStateOf<String?>(null) }
+    var hasRequestedNotifications by rememberSaveable { mutableStateOf(false) }
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        pendingPromptForPermission?.let { queued ->
+            pendingPromptForPermission = null
+            onRunPrompt(queued)
+        }
+    }
+
+    val dispatchPrompt: (String) -> Unit = { prompt ->
+        val shouldRequestNotification = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !hasRequestedNotifications &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        if (shouldRequestNotification) {
+            hasRequestedNotifications = true
+            pendingPromptForPermission = prompt
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            onRunPrompt(prompt)
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -201,7 +236,7 @@ fun AgentConsoleScreen(
                             val text = promptText.trim()
                             if (text.isNotEmpty()) {
                                 promptText = ""
-                                onRunPrompt(text)
+                                dispatchPrompt(text)
                             }
                         },
                         onStop = onStopAgent
