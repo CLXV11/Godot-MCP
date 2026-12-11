@@ -171,3 +171,9 @@ adb reverse tcp:8765 tcp:8765
 
 > [!TIP]
 > After connecting, open **Settings** in the app and tap **Test Connection** to confirm all `22` Godot MCP tools and your selected LLM endpoint before running autonomous prompts.
+
+---
+
+## Credits & Acknowledgements
+
+- The bundled **`godot_mcp_android` (`v0.4.0`)** editor plugin builds upon the original **[`godot-mcp-android`](https://github.com/GeorgeMee/godot-mcp-android)** plugin by **[@GeorgeMee](https://github.com/GeorgeMee)**, upgraded and hardened for **Godot 4.0 – 4.8** and direct integration with **Godot MCP**.

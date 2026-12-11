@@ -167,3 +167,9 @@ Every push or pull request targeting `main` or `master` (as well as manual `work
 1. Decodes `debug.keystore` (or generates an ephemeral CI debug keystore if absent).
 2. Runs the JVM unit test suite (`BridgeNetworkUnitTest`, `ExampleUnitTest`).
 3. Assembles `:app:assembleDebug` and uploads `godot-mcp-debug-apk` as a workflow artifact.
+
+---
+
+## Credits & Acknowledgements
+
+- The bundled **`addons/godot_mcp_android`** (`v0.4.0`) Godot editor plugin is built upon and extended from the original **[`godot-mcp-android`](https://github.com/GeorgeMee/godot-mcp-android)** project created by **[@GeorgeMee](https://github.com/GeorgeMee)** (upgraded from `v0.3.2` with Godot `4.0 – 4.8` hardening, expanded tool coverage, and `CLXV11/Godot-MCP` integration).
