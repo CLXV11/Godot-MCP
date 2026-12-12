@@ -6,11 +6,11 @@ const MCPDispatcher := preload("res://addons/godot_mcp_android/scripts/protocol/
 
 const SETTING_BIND_HOST := "godot_mcp_android/bind_host"
 const SETTING_WS_PORT := "godot_mcp_android/ws_port"
-
-## Upper bound for a single inbound message.
+const DEFAULT_BIND_HOST := "127.0.0.1"
 const MAX_MESSAGE_BYTES := 32 * 1024 * 1024
+const MAX_ACTIVE_CLIENTS := 8
 
-var bind_host := "127.0.0.1"
+var bind_host := DEFAULT_BIND_HOST
 var port := 8766
 
 var _editor_interface: EditorInterface
@@ -28,6 +28,12 @@ func _init(editor_interface: EditorInterface) -> void:
 func start() -> Error:
 	_apply_settings()
 	_clients.clear()
+	if not _is_loopback_host(bind_host):
+		push_error("Godot MCP WebSocket server refuses non-loopback bind address: %s" % bind_host)
+		return ERR_INVALID_PARAMETER
+	if port < 1 or port > 65535:
+		push_error("Godot MCP WebSocket server refuses invalid port: %d" % port)
+		return ERR_INVALID_PARAMETER
 	var error := _server.listen(port, bind_host)
 	_listening = error == OK
 	return error
@@ -48,8 +54,19 @@ func is_listening() -> bool:
 
 
 func _apply_settings() -> void:
-	bind_host = String(ProjectSettings.get_setting(SETTING_BIND_HOST, bind_host))
-	port = int(ProjectSettings.get_setting(SETTING_WS_PORT, port))
+	var requested_host := String(ProjectSettings.get_setting(SETTING_BIND_HOST, DEFAULT_BIND_HOST)).strip_edges()
+	if _is_loopback_host(requested_host):
+		bind_host = requested_host
+	else:
+		bind_host = DEFAULT_BIND_HOST
+		push_warning("Godot MCP: non-loopback WebSocket bind address rejected; using 127.0.0.1.")
+	var requested_port := int(ProjectSettings.get_setting(SETTING_WS_PORT, port))
+	port = requested_port if requested_port >= 1 and requested_port <= 65535 else 8766
+
+
+func _is_loopback_host(host: String) -> bool:
+	var normalized := host.strip_edges().to_lower()
+	return normalized == "127.0.0.1" or normalized == "::1"
 
 
 func stop() -> void:
@@ -71,6 +88,9 @@ func poll() -> void:
 		var stream := _server.take_connection()
 		if stream == null:
 			break
+		if _clients.size() >= MAX_ACTIVE_CLIENTS:
+			stream.disconnect_from_host()
+			continue
 		stream.set_no_delay(true)
 
 		var websocket := WebSocketPeer.new()
@@ -122,7 +142,7 @@ func _send(websocket: WebSocketPeer, payload: Variant) -> void:
 		return
 	var error := websocket.send_text(JSON.stringify(payload))
 	if error != OK:
-		push_warning("Godot MCP Android: failed to send WebSocket message (%s)" % error_string(error))
+		push_warning("Godot MCP: failed to send WebSocket message (%s)" % error_string(error))
 
 
 ## Handles one decoded message. Returns null when nothing has to be sent
