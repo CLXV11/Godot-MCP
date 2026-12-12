@@ -10,6 +10,7 @@ const SETTING_BIND_HOST := "godot_mcp_android/bind_host"
 const SETTING_HTTP_PORT := "godot_mcp_android/http_port"
 const SETTING_WS_PORT := "godot_mcp_android/ws_port"
 const SETTING_ALLOW_EXECUTE_SCRIPT := "godot_mcp_android/security/allow_execute_script"
+const SETTING_ENABLE_WEBSOCKET := "godot_mcp_android/security/enable_websocket"
 const DEFAULT_BIND_HOST := "127.0.0.1"
 const DEFAULT_HTTP_PORT := 8765
 const DEFAULT_WS_PORT := 8766
@@ -124,6 +125,21 @@ func _build_ui() -> void:
 	execute_script_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(execute_script_hint)
 
+	var websocket_enabled := false
+	if editor_settings.has_setting(SETTING_ENABLE_WEBSOCKET):
+		websocket_enabled = bool(editor_settings.get_setting(SETTING_ENABLE_WEBSOCKET))
+	var websocket_toggle := CheckButton.new()
+	websocket_toggle.text = "Enable WebSocket transport (unauthenticated)"
+	websocket_toggle.button_pressed = websocket_enabled
+	websocket_toggle.tooltip_text = "WebSocket currently has no token or Origin authentication. Leave OFF unless you need it for a trusted local non-browser client."
+	websocket_toggle.toggled.connect(_on_websocket_toggled)
+	add_child(websocket_toggle)
+
+	var websocket_hint := Label.new()
+	websocket_hint.text = "Warning: an enabled localhost WebSocket endpoint can be reached by browser pages. Keep it OFF for normal use."
+	websocket_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	add_child(websocket_hint)
+
 	var settings_title := Label.new()
 	settings_title.text = "Local Server Settings"
 	settings_title.add_theme_font_size_override("font_size", 14)
@@ -135,7 +151,8 @@ func _build_ui() -> void:
 	host_label.custom_minimum_size = Vector2(80, 0)
 	host_row.add_child(host_label)
 	_host_input = LineEdit.new()
-	_host_input.text = ProjectSettings.get_setting(SETTING_BIND_HOST, DEFAULT_BIND_HOST)
+	var configured_host := String(ProjectSettings.get_setting(SETTING_BIND_HOST, DEFAULT_BIND_HOST)).strip_edges().to_lower()
+	_host_input.text = configured_host if configured_host == "127.0.0.1" or configured_host == "::1" else DEFAULT_BIND_HOST
 	_host_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_host_input.placeholder_text = "127.0.0.1"
 	host_row.add_child(_host_input)
@@ -189,6 +206,15 @@ func _on_execute_script_toggled(enabled: bool) -> void:
 	var editor_settings := EditorInterface.get_editor_settings()
 	editor_settings.set_setting(SETTING_ALLOW_EXECUTE_SCRIPT, enabled)
 	_set_status("GDScript execution through MCP %s." % ("ENABLED" if enabled else "disabled"))
+
+
+func _on_websocket_toggled(enabled: bool) -> void:
+	EditorInterface.get_editor_settings().set_setting(SETTING_ENABLE_WEBSOCKET, enabled)
+	var host := _host_input.text.strip_edges()
+	var http_port := int(_http_port_spin.value)
+	var ws_port := int(_ws_port_spin.value)
+	settings_changed.emit(host, http_port, ws_port)
+	_set_status("Unauthenticated WebSocket transport %s." % ("enabled" if enabled else "disabled"))
 
 
 func _on_check_update_pressed() -> void:
@@ -381,7 +407,7 @@ func _install_zip(zip_path: String) -> Error:
 		var bytes := reader.read_file(file_path)
 		if bytes.size() > MAX_PLUGIN_FILE_BYTES:
 			reader.close()
-			return ERR_FILE_TOO_BIG
+			return ERR_INVALID_DATA
 		staged_files.append({
 			"path": file_path,
 			"bytes": bytes,
