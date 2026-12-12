@@ -165,7 +165,7 @@ func _build_ui() -> void:
 	host_row.add_child(host_label)
 	_host_input = LineEdit.new()
 	var configured_host := String(ProjectSettings.get_setting(SETTING_BIND_HOST, DEFAULT_BIND_HOST)).strip_edges().to_lower()
-	_host_input.text = configured_host if configured_host == "127.0.0.1" or configured_host == "::1" else DEFAULT_BIND_HOST
+	_host_input.text = configured_host if configured_host == "127.0.0.1" else DEFAULT_BIND_HOST
 	_host_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_host_input.placeholder_text = "127.0.0.1"
 	host_row.add_child(_host_input)
@@ -231,7 +231,7 @@ func _on_copy_connection_url_pressed() -> void:
 		_set_status("HTTP authentication token is invalid. Restart the Godot MCP plugin.")
 		return
 	var host := String(ProjectSettings.get_setting(SETTING_BIND_HOST, DEFAULT_BIND_HOST))
-	var url_host := "[::1]" if host == "::1" else "127.0.0.1"
+	var url_host := "127.0.0.1"
 	var port := int(ProjectSettings.get_setting(SETTING_HTTP_PORT, DEFAULT_HTTP_PORT))
 	DisplayServer.clipboard_set("http://%s:%d#mcp-token=%s" % [url_host, port, token])
 	_set_status("Authenticated MCP URL copied. Paste it into Android Settings > MCP URL. Keep it secret.")
@@ -360,7 +360,7 @@ func _on_download_request_completed(result: int, response_code: int, _headers: P
 
 func _on_apply_settings_pressed() -> void:
 	var host := _host_input.text.strip_edges().to_lower()
-	if host != "127.0.0.1" and host != "::1":
+	if host != "127.0.0.1":
 		_set_status("Unsafe bind address rejected. Use 127.0.0.1 or ::1 only.")
 		_host_input.text = DEFAULT_BIND_HOST
 		return
