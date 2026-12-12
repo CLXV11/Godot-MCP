@@ -6,6 +6,7 @@ const MCPDispatcher := preload("res://addons/godot_mcp_android/scripts/protocol/
 
 const SETTING_BIND_HOST := "godot_mcp_android/bind_host"
 const SETTING_WS_PORT := "godot_mcp_android/ws_port"
+const SETTING_ENABLE_WEBSOCKET := "godot_mcp_android/security/enable_websocket"
 const DEFAULT_BIND_HOST := "127.0.0.1"
 const MAX_MESSAGE_BYTES := 32 * 1024 * 1024
 const MAX_ACTIVE_CLIENTS := 8
@@ -28,6 +29,14 @@ func _init(editor_interface: EditorInterface) -> void:
 func start() -> Error:
 	_apply_settings()
 	_clients.clear()
+	if _editor_interface == null:
+		_listening = false
+		return ERR_UNCONFIGURED
+	var editor_settings := _editor_interface.get_editor_settings()
+	if editor_settings == null or not editor_settings.has_setting(SETTING_ENABLE_WEBSOCKET) or not bool(editor_settings.get_setting(SETTING_ENABLE_WEBSOCKET)):
+		_server.stop()
+		_listening = false
+		return OK
 	if not _is_loopback_host(bind_host):
 		push_error("Godot MCP WebSocket server refuses non-loopback bind address: %s" % bind_host)
 		return ERR_INVALID_PARAMETER
