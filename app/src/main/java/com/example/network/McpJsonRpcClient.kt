@@ -347,11 +347,10 @@ class McpJsonRpcClient(
 
     internal fun normalizeMcpUrl(raw: String): String {
         val trimmed = raw.trim().ifBlank { "http://127.0.0.1:8765" }
-        val withoutFragment = trimmed.substringBefore('#')
-        return if (withoutFragment.startsWith("http://") || withoutFragment.startsWith("https://")) {
-            withoutFragment
+        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            trimmed
         } else {
-            "http://$withoutFragment"
+            "http://$trimmed"
         }
     }
 }
