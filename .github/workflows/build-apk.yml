@@ -3,9 +3,13 @@ name: Build Android APK
 on:
   push:
     branches: [ main, master ]
+    tags: [ "v*" ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build-apk:
@@ -27,25 +31,21 @@ jobs:
       - name: Prepare debug keystore and .env for CI
         run: |
           if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            else
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
           [ -f .env ] || cp .env.example .env
           chmod +x gradlew
 
-      - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --tests "com.example.BridgeNetworkUnitTest" --tests "com.example.ExampleUnitTest" --no-daemon
+      - name: Run all unit tests and Android lint
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug --no-daemon
 
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon
@@ -55,4 +55,63 @@ jobs:
         with:
           name: godot-mcp-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+  release-apk:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-apk
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+      RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+      RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Check release signing secrets
+        id: signing
+        shell: bash
+        run: |
+          if [[ -n "$RELEASE_KEYSTORE_BASE64" && -n "$RELEASE_STORE_PASSWORD" && -n "$RELEASE_KEY_PASSWORD" ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Signed Release APK skipped. Configure RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD and RELEASE_KEY_PASSWORD in GitHub Actions secrets."
+          fi
+
+      - name: Prepare release signing key
+        if: steps.signing.outputs.available == 'true'
+        shell: bash
+        run: |
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+          test -s my-upload-key.jks
+          keytool -list -keystore my-upload-key.jks -storepass "$RELEASE_STORE_PASSWORD" -alias upload >/dev/null
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+
+      - name: Build signed Release APK
+        if: steps.signing.outputs.available == 'true'
+        run: ./gradlew :app:assembleRelease --no-daemon
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ env.RELEASE_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ env.RELEASE_KEY_PASSWORD }}
+
+      - name: Upload signed Release APK
+        if: steps.signing.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot-mcp-signed-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
