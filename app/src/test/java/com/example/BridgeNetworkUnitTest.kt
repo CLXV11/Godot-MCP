@@ -159,6 +159,30 @@ class BridgeNetworkUnitTest {
     }
 
     @Test
+    fun `MCP authenticated URL extracts token without sending fragment to server`() {
+        val client = McpJsonRpcClient()
+        val token = "0123456789abcdef".repeat(4)
+        val connection = client.parseMcpConnectionUrl(
+            "http://127.0.0.1:8765#mcp-token=$token"
+        )
+
+        assertEquals("http://127.0.0.1:8765", connection.url)
+        assertEquals(token, connection.authToken)
+
+        val legacy = client.parseMcpConnectionUrl("http://127.0.0.1:8765#old-fragment")
+        assertEquals("http://127.0.0.1:8765", legacy.url)
+        assertNull(legacy.authToken)
+
+        var invalidTokenRejected = false
+        try {
+            client.parseMcpConnectionUrl("http://127.0.0.1:8765#mcp-token=not-a-valid-token")
+        } catch (_: McpBridgeException) {
+            invalidTokenRejected = true
+        }
+        assertTrue(invalidTokenRejected)
+    }
+
+    @Test
     fun `language dictionaries separate english and arabic strings cleanly`() {
         val arabicCharRegex = Regex("[\\u0600-\\u06FF]")
         val en = stringsFor(AppLanguage.ENGLISH)
