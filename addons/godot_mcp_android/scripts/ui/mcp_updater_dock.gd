@@ -16,6 +16,8 @@ const DEFAULT_BIND_HOST := "127.0.0.1"
 const DEFAULT_HTTP_PORT := 8765
 const DEFAULT_WS_PORT := 8766
 const MAX_PLUGIN_FILE_BYTES := 16 * 1024 * 1024
+const MAX_PLUGIN_FILES := 512
+const MAX_TOTAL_PLUGIN_BYTES := 64 * 1024 * 1024
 
 signal settings_changed(host: String, http_port: int, ws_port: int)
 signal focus_restored()
@@ -423,6 +425,9 @@ func _install_zip(zip_path: String) -> Error:
 			continue
 		if archive_path.begins_with("%s/" % PLUGIN_DIR):
 			install_paths.append(archive_path)
+			if install_paths.size() > MAX_PLUGIN_FILES:
+				reader.close()
+				return ERR_INVALID_DATA
 
 	if install_paths.is_empty():
 		reader.close()
@@ -430,9 +435,14 @@ func _install_zip(zip_path: String) -> Error:
 
 	# Read and validate every target file before touching the installed plugin.
 	var staged_files: Array[Dictionary] = []
+	var total_bytes := 0
 	for file_path in install_paths:
 		var bytes := reader.read_file(file_path)
 		if bytes.size() > MAX_PLUGIN_FILE_BYTES:
+			reader.close()
+			return ERR_INVALID_DATA
+		total_bytes += bytes.size()
+		if total_bytes > MAX_TOTAL_PLUGIN_BYTES:
 			reader.close()
 			return ERR_INVALID_DATA
 		staged_files.append({
@@ -463,15 +473,22 @@ func _install_zip(zip_path: String) -> Error:
 			return ERR_FILE_CANT_WRITE
 
 		var rename_error := DirAccess.rename_absolute(temporary_path, target_path)
-		if rename_error != OK:
-			# POSIX replaces atomically. On platforms that don't replace an
-			# existing file, remove the old target only after the temp is complete.
-			if FileAccess.file_exists(target_path):
-				var remove_error := DirAccess.remove_absolute(target_path)
-				if remove_error != OK:
-					DirAccess.remove_absolute(temporary_path)
-					return remove_error
+		if rename_error != OK and FileAccess.file_exists(target_path):
+			# Preserve the old file on platforms where rename cannot replace it.
+			var backup_path := "%s.mcp_update_backup" % target_path
+			if FileAccess.file_exists(backup_path):
+				DirAccess.remove_absolute(temporary_path)
+				return ERR_ALREADY_EXISTS
+			var backup_error := DirAccess.rename_absolute(target_path, backup_path)
+			if backup_error != OK:
+				DirAccess.remove_absolute(temporary_path)
+				return backup_error
 			rename_error = DirAccess.rename_absolute(temporary_path, target_path)
+			if rename_error != OK:
+				DirAccess.rename_absolute(backup_path, target_path)
+				DirAccess.remove_absolute(temporary_path)
+				return rename_error
+			DirAccess.remove_absolute(backup_path)
 		if rename_error != OK:
 			DirAccess.remove_absolute(temporary_path)
 			return rename_error
