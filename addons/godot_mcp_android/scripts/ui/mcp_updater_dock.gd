@@ -11,6 +11,7 @@ const SETTING_HTTP_PORT := "godot_mcp_android/http_port"
 const SETTING_WS_PORT := "godot_mcp_android/ws_port"
 const SETTING_ALLOW_EXECUTE_SCRIPT := "godot_mcp_android/security/allow_execute_script"
 const SETTING_ENABLE_WEBSOCKET := "godot_mcp_android/security/enable_websocket"
+const SETTING_HTTP_AUTH_TOKEN := "godot_mcp_android/security/http_auth_token"
 const DEFAULT_BIND_HOST := "127.0.0.1"
 const DEFAULT_HTTP_PORT := 8765
 const DEFAULT_WS_PORT := 8766
@@ -140,6 +141,16 @@ func _build_ui() -> void:
 	websocket_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(websocket_hint)
 
+	var copy_connection_button := Button.new()
+	copy_connection_button.text = "Copy Authenticated HTTP URL"
+	copy_connection_button.pressed.connect(_on_copy_connection_url_pressed)
+	add_child(copy_connection_button)
+
+	var auth_hint := Label.new()
+	auth_hint.text = "Paste the copied URL into Android app Settings > MCP URL. It contains a local secret: do not share it or add it to project files."
+	auth_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	add_child(auth_hint)
+
 	var settings_title := Label.new()
 	settings_title.text = "Local Server Settings"
 	settings_title.add_theme_font_size_override("font_size", 14)
@@ -206,6 +217,22 @@ func _on_execute_script_toggled(enabled: bool) -> void:
 	var editor_settings := EditorInterface.get_editor_settings()
 	editor_settings.set_setting(SETTING_ALLOW_EXECUTE_SCRIPT, enabled)
 	_set_status("GDScript execution through MCP %s." % ("ENABLED" if enabled else "disabled"))
+
+
+func _on_copy_connection_url_pressed() -> void:
+	var editor_settings := EditorInterface.get_editor_settings()
+	if not editor_settings.has_setting(SETTING_HTTP_AUTH_TOKEN):
+		_set_status("HTTP authentication token is not initialized. Restart the Godot MCP plugin.")
+		return
+	var token := String(editor_settings.get_setting(SETTING_HTTP_AUTH_TOKEN))
+	if token.length() != 64:
+		_set_status("HTTP authentication token is invalid. Restart the Godot MCP plugin.")
+		return
+	var host := String(ProjectSettings.get_setting(SETTING_BIND_HOST, DEFAULT_BIND_HOST))
+	var url_host := "[::1]" if host == "::1" else "127.0.0.1"
+	var port := int(ProjectSettings.get_setting(SETTING_HTTP_PORT, DEFAULT_HTTP_PORT))
+	DisplayServer.clipboard_set("http://%s:%d#mcp-token=%s" % [url_host, port, token])
+	_set_status("Authenticated MCP URL copied. Paste it into Android Settings > MCP URL. Keep it secret.")
 
 
 func _on_websocket_toggled(enabled: bool) -> void:
