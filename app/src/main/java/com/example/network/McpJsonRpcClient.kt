@@ -18,6 +18,11 @@ class McpBridgeException(
     val jsonRpcErrorCode: Int? = null
 ) : Exception(message, cause)
 
+internal data class McpConnectionConfig(
+    val url: String,
+    val authToken: String?
+)
+
 class McpJsonRpcClient(
     private val clientProvider: () -> OkHttpClient = { HttpClients.sharedClient }
 ) {
@@ -34,7 +39,7 @@ class McpJsonRpcClient(
     private var lastSessionUrl: String? = null
 
     internal fun setSessionForTest(url: String, sessionId: String?) {
-        lastSessionUrl = normalizeMcpUrl(url)
+        lastSessionUrl = parseMcpConnectionUrl(url).url
         lastSessionId = sessionId
     }
 
@@ -52,11 +57,13 @@ class McpJsonRpcClient(
 
     suspend fun listTools(mcpUrl: String, userAgent: String): List<McpTool> =
         withContext(Dispatchers.IO) {
-            val normalizedUrl = normalizeMcpUrl(mcpUrl)
+            val connection = parseMcpConnectionUrl(mcpUrl)
+            val normalizedUrl = connection.url
             ensureSessionMatchesUrl(normalizedUrl)
             val responseJson = try {
                 executeRpcWithInitFallback(
                     url = normalizedUrl,
+                    authToken = connection.authToken,
                     userAgent = userAgent,
                     method = "tools/list",
                     params = JSONObject()
@@ -100,7 +107,8 @@ class McpJsonRpcClient(
         toolName: String,
         argumentsJson: String
     ): McpToolCallResult = withContext(Dispatchers.IO) {
-        val normalizedUrl = normalizeMcpUrl(mcpUrl)
+        val connection = parseMcpConnectionUrl(mcpUrl)
+        val normalizedUrl = connection.url
         ensureSessionMatchesUrl(normalizedUrl)
         val parsedArgs = parseArgumentsObject(argumentsJson)
         val params = JSONObject().apply {
@@ -111,6 +119,7 @@ class McpJsonRpcClient(
         val responseJson = try {
             executeRpcWithInitFallback(
                 url = normalizedUrl,
+                authToken = connection.authToken,
                 userAgent = userAgent,
                 method = "tools/call",
                 params = params
@@ -156,17 +165,18 @@ class McpJsonRpcClient(
 
     private fun executeRpcWithInitFallback(
         url: String,
+        authToken: String?,
         userAgent: String,
         method: String,
         params: JSONObject
     ): JSONObject {
         return try {
-            executeSingleRpc(url, userAgent, method, params)
+            executeSingleRpc(url, authToken, userAgent, method, params)
         } catch (e: McpBridgeException) {
             if (shouldRetryWithSessionInit(e)) {
                 lastSessionId = null
-                initializeSession(url, userAgent)
-                executeSingleRpc(url, userAgent, method, params)
+                initializeSession(url, authToken, userAgent)
+                executeSingleRpc(url, authToken, userAgent, method, params)
             } else {
                 throw e
             }
@@ -190,7 +200,7 @@ class McpJsonRpcClient(
             "mcp-session-id" in msg
     }
 
-    private fun initializeSession(url: String, userAgent: String) {
+    private fun initializeSession(url: String, authToken: String?, userAgent: String) {
         lastSessionUrl = url
         val initParams = JSONObject().apply {
             put("protocolVersion", "2024-11-05")
@@ -203,7 +213,7 @@ class McpJsonRpcClient(
                 }
             )
         }
-        executeSingleRpc(url, userAgent, "initialize", initParams)
+        executeSingleRpc(url, authToken, userAgent, "initialize", initParams)
         runCatching {
             val notifyBody = JSONObject().apply {
                 put("jsonrpc", "2.0")
@@ -214,6 +224,7 @@ class McpJsonRpcClient(
                 .post(notifyBody.toString().toRequestBody(jsonMediaType))
                 .header("Accept", "application/json, text/event-stream")
                 .header("User-Agent", userAgent.ifBlank { "GodotMCP-Android/1.0" })
+            authToken?.let { requestBuilder.header("Authorization", "Bearer $it") }
             lastSessionId?.let { requestBuilder.header("Mcp-Session-Id", it) }
             client.newCall(requestBuilder.build()).execute().close()
         }
@@ -221,6 +232,7 @@ class McpJsonRpcClient(
 
     private fun executeSingleRpc(
         url: String,
+        authToken: String?,
         userAgent: String,
         method: String,
         params: JSONObject
@@ -240,6 +252,7 @@ class McpJsonRpcClient(
             .header("Accept", "application/json, text/event-stream")
             .header("User-Agent", userAgent.ifBlank { "GodotMCP-Android/1.0" })
 
+        authToken?.let { requestBuilder.header("Authorization", "Bearer $it") }
         lastSessionId?.let { sessionId ->
             requestBuilder.header("Mcp-Session-Id", sessionId)
         }
@@ -310,12 +323,35 @@ class McpJsonRpcClient(
         }
     }
 
+    internal fun parseMcpConnectionUrl(raw: String): McpConnectionConfig {
+        val normalized = normalizeMcpUrl(raw)
+        val fragmentIndex = normalized.indexOf('#')
+        if (fragmentIndex < 0) return McpConnectionConfig(normalized, null)
+
+        val requestUrl = normalized.substring(0, fragmentIndex)
+        val fragment = normalized.substring(fragmentIndex + 1)
+        if (!fragment.startsWith("mcp-token=")) {
+            // Never send arbitrary URL fragments to the HTTP server.
+            return McpConnectionConfig(requestUrl, null)
+        }
+
+        val token = fragment.removePrefix("mcp-token=")
+        if (token.length != 64 || token.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) {
+            throw McpBridgeException("Invalid MCP authentication token. Copy the authenticated URL again from the Godot MCP dock.")
+        }
+        if (requestUrl.isBlank()) {
+            throw McpBridgeException("MCP URL is empty. Copy the authenticated URL again from the Godot MCP dock.")
+        }
+        return McpConnectionConfig(requestUrl, token)
+    }
+
     internal fun normalizeMcpUrl(raw: String): String {
         val trimmed = raw.trim().ifBlank { "http://127.0.0.1:8765" }
-        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-            trimmed
+        val withoutFragment = trimmed.substringBefore('#')
+        return if (withoutFragment.startsWith("http://") || withoutFragment.startsWith("https://")) {
+            withoutFragment
         } else {
-            "http://$trimmed"
+            "http://$withoutFragment"
         }
     }
 }
