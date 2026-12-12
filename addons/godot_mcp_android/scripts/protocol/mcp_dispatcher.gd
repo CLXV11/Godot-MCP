@@ -8,13 +8,15 @@ const MCPValue := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_v
 
 const PROTOCOL_VERSION := "2024-11-05"
 const SERVER_NAME := "godot-mcp-android"
-
+const SETTING_ALLOW_EXECUTE_SCRIPT := "godot_mcp_android/security/allow_execute_script"
 
 var _registry: MCPToolRegistry
+var _editor_interface: EditorInterface
 
 
 func _init(editor_interface: EditorInterface) -> void:
-	_registry = MCPToolRegistry.new(editor_interface)
+	_editor_interface = editor_interface
+	_registry = MCPToolRegistry.new(_editor_interface)
 
 
 ## Handles a decoded JSON-RPC payload.
@@ -118,6 +120,15 @@ func _call_tool(id, params: Variant) -> Dictionary:
 	if not _registry.has_tool(name):
 		return MCPResponse.error(id, -32602, "unknown tool: %s. Available tools: %s" % [name, ", ".join(_registry.list_tool_names())])
 
+	# Script execution is equivalent to executing code inside the editor.
+	# Keep it disabled until the project owner explicitly enables it in the
+	# Godot MCP dock. This applies to both HTTP and WebSocket transports.
+	if name == "execute_script" and not _is_execute_script_allowed():
+		return MCPResponse.tool_result(id, {
+			"ok": false,
+			"error": "execute_script is disabled. Enable 'Allow GDScript execution' in the Godot MCP dock only when you trust the connected client.",
+		})
+
 	var arguments = params.get("arguments", {})
 	if typeof(arguments) == TYPE_ARRAY:
 		arguments = _positional_to_named(name, arguments)
@@ -134,8 +145,17 @@ func _call_tool(id, params: Variant) -> Dictionary:
 	return MCPResponse.tool_result(id, outcome)
 
 
+func _is_execute_script_allowed() -> bool:
+	if _editor_interface == null:
+		return false
+	var settings := _editor_interface.get_editor_settings()
+	if settings == null or not settings.has_setting(SETTING_ALLOW_EXECUTE_SCRIPT):
+		return false
+	return bool(settings.get_setting(SETTING_ALLOW_EXECUTE_SCRIPT))
+
+
 ## Maps positional tool arguments onto the property order of the tool schema
-## so that clients which send an array of arguments still work.
+## so that clients which send arrays of arguments still work.
 func _positional_to_named(name: String, positional: Array) -> Dictionary:
 	var tool := _registry.get_tool(name)
 	if tool == null:
