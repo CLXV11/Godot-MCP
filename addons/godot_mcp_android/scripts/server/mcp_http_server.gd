@@ -78,7 +78,7 @@ func _apply_settings() -> void:
 
 func _is_loopback_host(host: String) -> bool:
 	var normalized := host.strip_edges().to_lower()
-	return normalized == "127.0.0.1" or normalized == "::1"
+	return normalized == "127.0.0.1"
 
 
 func _ensure_auth_token() -> bool:
