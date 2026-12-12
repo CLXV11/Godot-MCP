@@ -14,7 +14,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+// API 36 Robolectric requires Java 21; CI uses JDK 17, so run host tests on API 35.
+@Config(sdk = [35])
 class ExampleRobolectricTest {
 
     @Test
