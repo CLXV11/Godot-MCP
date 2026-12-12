@@ -172,7 +172,7 @@ func _service_client(index: int) -> void:
 		# response that was just written.
 		var pending := peer.get_available_bytes()
 		if pending > 0:
-			peer.get_data(pending)
+			peer.get_data(mini(pending, 64 * 1024))
 		if now >= float(client.get("close_deadline", 0.0)):
 			peer.disconnect_from_host()
 			_clients.remove_at(index)
@@ -185,14 +185,16 @@ func _service_client(index: int) -> void:
 			_clients.remove_at(index)
 		return
 
-	# Do not allocate an unbounded socket buffer before parsing Content-Length.
+	# Read in bounded chunks. This lets us authenticate immediately after headers
+	# arrive, without buffering an unauthenticated request body.
 	var current_buffer: PackedByteArray = client.get("buffer", PackedByteArray())
-	if current_buffer.size() + available > MAX_HEADER_BYTES + MAX_BODY_BYTES + 4:
+	var bytes_to_read := mini(available, 64 * 1024)
+	if current_buffer.size() + bytes_to_read > MAX_HEADER_BYTES + MAX_BODY_BYTES + 4:
 		_send_response(peer, 413, {"error": "request exceeds the maximum accepted size"})
 		_finish_client(peer, index)
 		return
 
-	var chunk: Array = peer.get_data(available)
+	var chunk: Array = peer.get_data(bytes_to_read)
 	if chunk.size() < 2 or int(chunk[0]) != OK:
 		_send_response(peer, 400, {"error": "failed to read request"})
 		peer.disconnect_from_host()
@@ -215,23 +217,21 @@ func _service_client(index: int) -> void:
 		return
 
 	var request: Dictionary = parsed.get("request", {})
+	var rejection := _validate_request_headers(request)
+	if not rejection.is_empty():
+		_send_response(
+			peer,
+			int(rejection.get("status", 403)),
+			rejection.get("body", {"error": "request rejected"}),
+			String(rejection.get("origin", ""))
+		)
+		_finish_client(peer, index)
+		return
+	if state == "incomplete_body":
+		return
+
 	var headers: Dictionary = request.get("headers", {})
 	var origin := String(headers.get("origin", ""))
-	var host_header := String(headers.get("host", ""))
-
-	if not _is_allowed_origin(origin):
-		_send_response(peer, 403, {"error": "request Origin is not allowed"}, "")
-		_finish_client(peer, index)
-		return
-	if not _is_allowed_host_header(host_header):
-		_send_response(peer, 403, {"error": "request Host is not allowed"}, origin)
-		_finish_client(peer, index)
-		return
-	if String(request.get("method", "")) != "OPTIONS" and not _is_authorized(headers):
-		_send_response(peer, 401, {"error": "MCP authentication required. Copy the authenticated HTTP URL from the Godot MCP dock and paste it into the Android app's MCP URL setting."}, origin)
-		_finish_client(peer, index)
-		return
-
 	var routed := _route(request)
 	var http_status := int(routed.get("status", 200))
 
@@ -243,6 +243,32 @@ func _service_client(index: int) -> void:
 		_send_response(peer, http_status, routed.get("body", {"error": "request failed"}), origin)
 
 	_finish_client(peer, index)
+
+
+func _validate_request_headers(request: Dictionary) -> Dictionary:
+	var headers: Dictionary = request.get("headers", {})
+	var origin := String(headers.get("origin", ""))
+	var host_header := String(headers.get("host", ""))
+
+	if not _is_allowed_origin(origin):
+		return {
+			"status": 403,
+			"body": {"error": "request Origin is not allowed"},
+			"origin": "",
+		}
+	if not _is_allowed_host_header(host_header):
+		return {
+			"status": 403,
+			"body": {"error": "request Host is not allowed"},
+			"origin": origin,
+		}
+	if String(request.get("method", "")) != "OPTIONS" and not _is_authorized(headers):
+		return {
+			"status": 401,
+			"body": {"error": "MCP authentication required. Copy the authenticated HTTP URL from the Godot MCP dock and paste it into the Android app's MCP URL setting."},
+			"origin": origin,
+		}
+	return {}
 
 
 func _is_allowed_origin(origin: String) -> bool:
@@ -379,7 +405,15 @@ func _parse_request(buffer: PackedByteArray) -> Dictionary:
 
 	var body_start := header_end + 4
 	if buffer.size() < body_start + content_length:
-		return {"state": "incomplete"}
+		return {
+			"state": "incomplete_body",
+			"request": {
+				"method": method,
+				"path": path,
+				"headers": headers,
+				"body": "",
+			},
+		}
 
 	var body := buffer.slice(body_start, body_start + content_length).get_string_from_utf8()
 
