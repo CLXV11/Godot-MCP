@@ -456,7 +456,7 @@ func _send_response(peer: StreamPeerTCP, status: int, body: Variant, origin: Str
 	if not origin.is_empty() and _is_allowed_origin(origin):
 		head += "Access-Control-Allow-Origin: %s\r\n" % origin
 		head += "Vary: Origin\r\n"
-		head += "Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id\r\n"
+		head += "Access-Control-Allow-Headers: Content-Type, Authorization, Accept, Mcp-Session-Id\r\n"
 		head += "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
 	head += "Cache-Control: no-store\r\n"
 	head += "X-Content-Type-Options: nosniff\r\n"
@@ -473,7 +473,7 @@ func _send_no_content(peer: StreamPeerTCP, origin: String = "") -> void:
 	if not origin.is_empty() and _is_allowed_origin(origin):
 		head += "Access-Control-Allow-Origin: %s\r\n" % origin
 		head += "Vary: Origin\r\n"
-		head += "Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id\r\n"
+		head += "Access-Control-Allow-Headers: Content-Type, Authorization, Accept, Mcp-Session-Id\r\n"
 		head += "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
 	head += "Connection: close\r\n"
 	head += "Content-Length: 0\r\n\r\n"
