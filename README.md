@@ -173,3 +173,41 @@ Every push or pull request targeting `main` or `master` (as well as manual `work
 ## Credits & Acknowledgements
 
 - The bundled **`addons/godot_mcp_android`** (`v0.4.0`) Godot editor plugin is built upon and extended from the original **[`godot-mcp-android`](https://github.com/GeorgeMee/godot-mcp-android)** project created by **[@GeorgeMee](https://github.com/GeorgeMee)** (upgraded from `v0.3.2` with Godot `4.0 – 4.8` hardening, expanded tool coverage, and `CLXV11/Godot-MCP` integration).
+
+---
+
+## Security Hardening
+
+### Local MCP connection
+
+- The HTTP MCP listener binds to loopback only (127.0.0.1). LAN and public bind addresses are rejected.
+- HTTP requests require a per-editor, cryptographically random 256-bit bearer token. The token is stored in the local Godot Editor Settings, not in the project repository.
+- In the Godot MCP dock, use **Copy Authenticated HTTP URL** and paste the copied value into the Android app's **Settings → MCP URL** field. The URL contains a private local credential in its fragment. Do not publish it, put it in screenshots, or commit it.
+- Requests from non-loopback browser Origins and non-loopback Host headers are rejected. CORS is not used as authentication; the bearer token is required independently.
+- The app strips the URL fragment before making the HTTP request and sends the credential as an Authorization: Bearer header.
+
+### High-risk capabilities
+
+- execute_script is disabled by default. Enable **Allow GDScript execution through MCP** only when the connected client is trusted. It permits code execution inside the Godot editor process.
+- WebSocket transport is disabled by default. It currently has no bearer-token authentication; enabling it is a deliberate local-only compatibility choice and is not recommended while browsing untrusted websites.
+- The app disables Android backup and denies cleartext traffic except for the configured loopback endpoints. External provider APIs must use HTTPS.
+
+### Plugin updates
+
+- Automatic release updates must come from the official GitHub HTTPS release host and include a GitHub SHA-256 asset digest. The downloaded ZIP is hashed before installation.
+- ZIP entries are checked for absolute paths, traversal, Windows path syntax, and unexpected paths. The installer caps the number and aggregate size of plugin files, stages files before installation, and preserves the previous file if a replacement fails.
+- Manually selected ZIP files receive path and size validation but cannot be authenticated against a GitHub release digest. Install only archives from a source you trust.
+
+### CI and signed Android releases
+
+The Actions workflow runs all local unit tests and Android lint before building the Debug APK. A version-tag build can additionally create a signed Release APK when these repository Actions secrets are configured:
+
+- RELEASE_KEYSTORE_BASE64: base64-encoded upload keystore.
+- RELEASE_STORE_PASSWORD: keystore password.
+- RELEASE_KEY_PASSWORD: key password.
+
+The keystore must contain the upload alias expected by app/build.gradle.kts. Keep the keystore and passwords outside Git. Without all three secrets, the signed Release job is skipped; CI does not silently create a new publishing key. The Debug APK is not a production-signed release.
+
+### First connection after upgrading
+
+The new HTTP server requires authentication. Existing Android settings that contain only http://127.0.0.1:8765 will receive HTTP 401 until the authenticated URL is copied from the updated Godot MCP dock and pasted into the app's MCP URL setting.
