@@ -185,6 +185,13 @@ func _service_client(index: int) -> void:
 			_clients.remove_at(index)
 		return
 
+	# Do not allocate an unbounded socket buffer before parsing Content-Length.
+	var current_buffer: PackedByteArray = client.get("buffer", PackedByteArray())
+	if current_buffer.size() + available > MAX_HEADER_BYTES + MAX_BODY_BYTES + 4:
+		_send_response(peer, 413, {"error": "request exceeds the maximum accepted size"})
+		_finish_client(peer, index)
+		return
+
 	var chunk: Array = peer.get_data(available)
 	if chunk.size() < 2 or int(chunk[0]) != OK:
 		_send_response(peer, 400, {"error": "failed to read request"})
@@ -358,6 +365,10 @@ func _parse_request(buffer: PackedByteArray) -> Dictionary:
 			continue
 		var key := line.substr(0, separator).strip_edges().to_lower()
 		var value := line.substr(separator + 1).strip_edges()
+		if headers.has(key):
+			return {"state": "malformed", "error": "duplicate HTTP header: %s" % key}
+		if key == "transfer-encoding":
+			return {"state": "malformed", "error": "Transfer-Encoding is not supported"}
 		headers[key] = value
 
 	var content_length := _get_content_length(headers)
