@@ -6,6 +6,7 @@ const MCPDispatcher := preload("res://addons/godot_mcp_android/scripts/protocol/
 
 const SETTING_BIND_HOST := "godot_mcp_android/bind_host"
 const SETTING_HTTP_PORT := "godot_mcp_android/http_port"
+const SETTING_HTTP_AUTH_TOKEN := "godot_mcp_android/security/http_auth_token"
 const DEFAULT_BIND_HOST := "127.0.0.1"
 
 ## Hard limits that keep malformed or hostile clients from exhausting memory.
@@ -25,6 +26,7 @@ var _dispatcher: MCPDispatcher
 var _server := TCPServer.new()
 var _clients: Array[Dictionary] = []
 var _listening := false
+var _auth_token := ""
 
 
 func _init(editor_interface: EditorInterface) -> void:
@@ -41,6 +43,9 @@ func start() -> Error:
 	if port < 1 or port > 65535:
 		push_error("Godot MCP HTTP server refuses invalid port: %d" % port)
 		return ERR_INVALID_PARAMETER
+	if not _ensure_auth_token():
+		push_error("Godot MCP HTTP server could not initialize its local authentication token.")
+		return ERR_UNAUTHORIZED
 	var error := _server.listen(port, bind_host)
 	_listening = error == OK
 	return error
@@ -74,6 +79,41 @@ func _apply_settings() -> void:
 func _is_loopback_host(host: String) -> bool:
 	var normalized := host.strip_edges().to_lower()
 	return normalized == "127.0.0.1" or normalized == "::1"
+
+
+func _ensure_auth_token() -> bool:
+	if _editor_interface == null:
+		return false
+	var editor_settings := _editor_interface.get_editor_settings()
+	if editor_settings == null:
+		return false
+
+	var token := ""
+	if editor_settings.has_setting(SETTING_HTTP_AUTH_TOKEN):
+		token = String(editor_settings.get_setting(SETTING_HTTP_AUTH_TOKEN))
+
+	if token.length() != 64:
+		var random_bytes := Crypto.new().generate_random_bytes(32)
+		if random_bytes.size() != 32:
+			return false
+		token = random_bytes.hex_encode()
+		editor_settings.set_setting(SETTING_HTTP_AUTH_TOKEN, token)
+
+	_auth_token = token
+	return true
+
+
+func _is_authorized(headers: Dictionary) -> bool:
+	var authorization := String(headers.get("authorization", ""))
+	if not authorization.begins_with("Bearer "):
+		return false
+	var provided := authorization.substr(7)
+	if provided.length() != _auth_token.length():
+		return false
+	return Crypto.new().constant_time_compare(
+		_auth_token.to_utf8_buffer(),
+		provided.to_utf8_buffer()
+	)
 
 
 func stop() -> void:
@@ -178,6 +218,10 @@ func _service_client(index: int) -> void:
 		return
 	if not _is_allowed_host_header(host_header):
 		_send_response(peer, 403, {"error": "request Host is not allowed"}, origin)
+		_finish_client(peer, index)
+		return
+	if String(request.get("method", "")) != "OPTIONS" and not _is_authorized(headers):
+		_send_response(peer, 401, {"error": "MCP authentication required. Copy the authenticated HTTP URL from the Godot MCP dock and paste it into the Android app's MCP URL setting."}, origin)
 		_finish_client(peer, index)
 		return
 
